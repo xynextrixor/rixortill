@@ -2,7 +2,8 @@
 name = "wm"
 version = "0.0.0"
 description = "RixorTill is a multi-mode tiling window manager for Windows and macOS."
-repository = "https://github.com/rixortill/rixortill"
+authors = ["xynextrixor <https://github.com/xynextrixor>"]
+repository = "https://github.com/xynextrixor/rixortill"
 license = "GPL-3"
 edition = "2021"
 default-run = "rixortill"
