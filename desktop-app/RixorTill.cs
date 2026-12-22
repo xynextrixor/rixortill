@@ -645,8 +645,28 @@ namespace RixorTillApp
             return "master_stack";
         }
 
+        public static double GetDpiScale()
+        {
+            try
+            {
+                using (var g = Graphics.FromHwnd(IntPtr.Zero))
+                {
+                    if (g.DpiX > 0) return Math.Max(1.0, Math.Min(3.0, g.DpiX / 96.0));
+                }
+            }
+            catch { }
+            return 1.0;
+        }
+
         public static List<Rectangle> ComputeRects(TilingMode mode, Rectangle area, int hGap, int vGap, int count, double masterRatio)
         {
+            bool autoFitted;
+            return ComputeRects(mode, area, hGap, vGap, count, masterRatio, false, out autoFitted);
+        }
+
+        public static List<Rectangle> ComputeRects(TilingMode mode, Rectangle area, int hGap, int vGap, int count, double masterRatio, bool autoFitMinSize, out bool autoFitted)
+        {
+            autoFitted = false;
             var result = new List<Rectangle>(Math.Max(0, count));
             if (count <= 0) return result;
             if (count == 1)
@@ -659,16 +679,211 @@ namespace RixorTillApp
             hGap = Math.Max(0, hGap);
             vGap = Math.Max(0, vGap);
 
+            bool checkFit = autoFitMinSize
+                && mode != TilingMode.Monocle
+                && mode != TilingMode.Deck
+                && count >= 3
+                && area.Width >= 900
+                && area.Height >= 600;
+
+            double scale = checkFit ? GetDpiScale() : 1.0;
+            int minW = (int)Math.Round(480 * scale);
+            int minH = (int)Math.Round(250 * scale);
+
             if (mode == TilingMode.Bsp)
             {
-                return ComputeBsp(area, hGap, vGap, count);
+                result = ComputeBsp(area, hGap, vGap, count);
+            }
+            else if (mode == TilingMode.Dwindle && checkFit)
+            {
+                var smart = ComputeSmartDwindle(area, hGap, vGap, count, minW, minH);
+                if (smart != null)
+                {
+                    result = smart;
+                    autoFitted = count >= 4;
+                    return result;
+                }
+                autoFitted = true;
+                return ComputeGridList(area, hGap, vGap, count);
+            }
+            else
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    result.Add(ComputeRect(mode, area, hGap, vGap, i, count, ratio));
+                }
             }
 
+            if (checkFit && !FitsMinSize(result, minW, minH))
+            {
+                // For Master/Stack layouts, try wrapping only the secondary stack into a balanced grid first.
+                List<Rectangle> wrapped = TryWrapSecondaryArea(mode, area, hGap, vGap, count, ratio, minW, minH);
+                if (wrapped != null)
+                {
+                    autoFitted = true;
+                    return wrapped;
+                }
+
+                // Otherwise pick Grid if it keeps panes significantly closer to apps' minimum sizes.
+                var grid = ComputeGridList(area, hGap, vGap, count);
+                if (LayoutFitScore(grid, minW, minH) > LayoutFitScore(result, minW, minH) + 0.02)
+                {
+                    autoFitted = true;
+                    return grid;
+                }
+            }
+
+            return result;
+        }
+
+        private static bool FitsMinSize(List<Rectangle> rects, int minW, int minH)
+        {
+            foreach (var r in rects)
+            {
+                if (r.Width < minW || r.Height < minH) return false;
+            }
+            return true;
+        }
+
+        private static double LayoutFitScore(List<Rectangle> rects, int minW, int minH)
+        {
+            if (rects == null || rects.Count == 0) return 0.0;
+            double worst = double.MaxValue;
+            double wDen = Math.Max(1.0, minW);
+            double hDen = Math.Max(1.0, minH);
+            foreach (var r in rects)
+            {
+                double s = Math.Min(r.Width / wDen, r.Height / hDen);
+                if (s < worst) worst = s;
+            }
+            return worst;
+        }
+
+        private static List<Rectangle> ComputeGridList(Rectangle area, int hGap, int vGap, int count)
+        {
+            var list = new List<Rectangle>(count);
             for (int i = 0; i < count; i++)
             {
-                result.Add(ComputeRect(mode, area, hGap, vGap, i, count, ratio));
+                list.Add(ComputeGrid(area, hGap, vGap, i, count));
             }
-            return result;
+            return list;
+        }
+
+        private static List<Rectangle> TryWrapSecondaryArea(TilingMode mode, Rectangle area, int hGap, int vGap, int count, double ratio, int minW, int minH)
+        {
+            if (count < 4) return null;
+            Rectangle master;
+            Rectangle secondary;
+
+            if (mode == TilingMode.MasterStack || mode == TilingMode.MasterRight)
+            {
+                int avail = Math.Max(2, area.Width - hGap);
+                int cMinW = Math.Min(avail / 3, 420);
+                int mw = ClampMasterSpan(avail, (int)Math.Round(avail * ratio), Math.Max(1, cMinW), Math.Max(1, cMinW));
+                int sw = avail - mw;
+                if (mode == TilingMode.MasterStack)
+                {
+                    master = new Rectangle(area.X, area.Y, mw, area.Height);
+                    secondary = new Rectangle(area.X + mw + hGap, area.Y, sw, area.Height);
+                }
+                else
+                {
+                    secondary = new Rectangle(area.X, area.Y, sw, area.Height);
+                    master = new Rectangle(area.X + sw + hGap, area.Y, mw, area.Height);
+                }
+            }
+            else if (mode == TilingMode.MasterTop || mode == TilingMode.MasterBottom)
+            {
+                int avail = Math.Max(2, area.Height - vGap);
+                int cMinH = Math.Min(avail / 3, 340);
+                int mh = ClampMasterSpan(avail, (int)Math.Round(avail * ratio), Math.Max(1, cMinH), Math.Max(1, cMinH));
+                int rh = avail - mh;
+                if (mode == TilingMode.MasterTop)
+                {
+                    master = new Rectangle(area.X, area.Y, area.Width, mh);
+                    secondary = new Rectangle(area.X, area.Y + mh + vGap, area.Width, rh);
+                }
+                else
+                {
+                    secondary = new Rectangle(area.X, area.Y, area.Width, rh);
+                    master = new Rectangle(area.X, area.Y + rh + vGap, area.Width, mh);
+                }
+            }
+            else
+            {
+                return null;
+            }
+
+            var list = new List<Rectangle>(count) { master };
+            list.AddRange(ComputeGridList(secondary, hGap, vGap, count - 1));
+            return FitsMinSize(list, minW, minH) ? list : null;
+        }
+
+        private static List<Rectangle> ComputeSmartDwindle(Rectangle area, int hGap, int vGap, int count, int minW, int minH)
+        {
+            var panes = new List<Rectangle>(count) { area };
+            int step = 0;
+            while (panes.Count < count)
+            {
+                Rectangle last = panes[panes.Count - 1];
+                bool canH = (last.Width - hGap) / 2 >= minW && last.Height >= minH;
+                bool canV = (last.Height - vGap) / 2 >= minH && last.Width >= minW;
+                int idx = -1;
+                bool splitVert = true;
+
+                if ((step % 2) == 0 && canH)
+                {
+                    idx = panes.Count - 1;
+                    splitVert = true;
+                }
+                else if ((step % 2) == 1 && canV)
+                {
+                    idx = panes.Count - 1;
+                    splitVert = false;
+                }
+                else
+                {
+                    long bestArea = -1;
+                    for (int i = 0; i < panes.Count; i++)
+                    {
+                        Rectangle pr = panes[i];
+                        bool ch = (pr.Width - hGap) / 2 >= minW && pr.Height >= minH;
+                        bool cv = (pr.Height - vGap) / 2 >= minH && pr.Width >= minW;
+                        if (ch || cv)
+                        {
+                            long a = (long)pr.Width * pr.Height;
+                            if (a > bestArea)
+                            {
+                                bestArea = a;
+                                idx = i;
+                                splitVert = ch && (!cv || pr.Width >= pr.Height * 1.15);
+                            }
+                        }
+                    }
+                    if (idx < 0) return null;
+                }
+
+                Rectangle p = panes[idx];
+                panes.RemoveAt(idx);
+                if (splitVert)
+                {
+                    int avail = Math.Max(2, p.Width - hGap);
+                    int fw = avail / 2;
+                    int sw = avail - fw;
+                    panes.Insert(idx, new Rectangle(p.X + fw + hGap, p.Y, sw, p.Height));
+                    panes.Insert(idx, new Rectangle(p.X, p.Y, fw, p.Height));
+                }
+                else
+                {
+                    int avail = Math.Max(2, p.Height - vGap);
+                    int fh = avail / 2;
+                    int sh = avail - fh;
+                    panes.Insert(idx, new Rectangle(p.X, p.Y + fh + vGap, p.Width, sh));
+                    panes.Insert(idx, new Rectangle(p.X, p.Y, p.Width, fh));
+                }
+                step++;
+            }
+            return panes;
         }
 
         private static Rectangle ComputeRect(TilingMode mode, Rectangle area, int hGap, int vGap, int index, int count, double ratio)
@@ -3774,6 +3989,15 @@ namespace RixorTillApp
                     Native.SWP_NOZORDER | Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER);
                 _lastTargets[hWnd] = shifted;
             }
+            else if (_lastTargets.ContainsKey(hWnd))
+            {
+                // Sync actual clamped size so WatchTimer_Tick doesn't thrash-retile apps with hard MINTRACKSIZE.
+                Rectangle expected = _lastTargets[hWnd];
+                if (actual.Width > expected.Width + 16 || actual.Height > expected.Height + 16)
+                {
+                    _lastTargets[hWnd] = actual;
+                }
+            }
         }
 
         private void RaiseStackedWindow(TilingMode mode, List<WindowItem> groupWins)
@@ -3847,6 +4071,7 @@ namespace RixorTillApp
             // Multi-monitor tiling: arrange each monitor's windows independently inside its exact physical work area.
             var byMonitor = windows.GroupBy(w => Native.GetMonitorKey(w.Handle));
             int globalIndex = 0;
+            bool anyAutoFitted = false;
 
             foreach (var group in byMonitor)
             {
@@ -3863,7 +4088,9 @@ namespace RixorTillApp
                     Math.Max(150, work.Bottom - topStart - _config.OuterGap)
                 );
 
-                var targets = TilingEngine.ComputeRects(mode, area, _config.InnerGap, _config.InnerGap, groupWins.Count, _config.MasterRatio);
+                bool groupAutoFitted;
+                var targets = TilingEngine.ComputeRects(mode, area, _config.InnerGap, _config.InnerGap, groupWins.Count, _config.MasterRatio, true, out groupAutoFitted);
+                if (groupAutoFitted) anyAutoFitted = true;
                 for (int i = 0; i < groupWins.Count; i++)
                 {
                     var w = groupWins[i];
@@ -3934,7 +4161,14 @@ namespace RixorTillApp
                 SetHighResTimer(true);
             }
 
-            SetStatus(string.Format("Tiled {0} window(s) — {1}", windows.Count, _config.TilingMode), true);
+            SetStatus(
+                string.Format(
+                    anyAutoFitted ? "Tiled {0} window(s) — {1} (auto-fit)" : "Tiled {0} window(s) — {1}",
+                    windows.Count,
+                    _config.TilingMode
+                ),
+                true
+            );
         }
 
         private Rectangle BuildNewWindowStartRect(Rectangle target, AnimationStyle style)
