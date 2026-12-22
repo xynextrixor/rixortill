@@ -1,6 +1,10 @@
 <div align="center">
 
-<img src="./resources/assets/icon.png" width="128" alt="RixorTill icon" />
+<img src="./resources/assets/thumbnail.png" width="100%" alt="RixorTill — Auto-Tile Everything" />
+
+<br />
+
+<img src="./resources/assets/icon.png" width="96" alt="RixorTill icon" />
 
 # RixorTill
 
@@ -10,6 +14,7 @@
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0ea5e9)](#installation)
 [![Modes](https://img.shields.io/badge/tiling%20modes-14-34d399)](#all-14-tiling-modes)
 [![License](https://img.shields.io/badge/license-GPL--3.0-a78bfa)](./LICENSE.md)
+[![Based on GlazeWM](https://img.shields.io/badge/based%20on-GlazeWM-38bdf8)](https://github.com/glzr-io/glazewm)
 
 [Installation](#installation) •
 [14 Tiling Modes](#all-14-tiling-modes) •
@@ -19,6 +24,12 @@
 [Uninstall](#uninstall)
 
 </div>
+
+> [!IMPORTANT]
+> ### 🙏 Big Shoutout to [GlazeWM](https://github.com/glzr-io/glazewm)
+> Huge thanks to the **[GlazeWM](https://github.com/glzr-io/glazewm)** team and contributors for open-sourcing their awesome tiling window manager! **RixorTill** is built as an advanced, extended version on top of GlazeWM's open-source foundation — adding **14 tiling modes**, **120Hz smooth spring animations**, **glowing focused window borders**, **6 color themes**, **corner rounding**, **optional unfocused dimming**, and a **ready-to-install standalone Windows desktop app**.
+>
+> ⭐ Please check out and star the original project: **https://github.com/glzr-io/glazewm**
 
 ---
 
