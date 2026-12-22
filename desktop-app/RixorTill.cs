@@ -142,6 +142,7 @@ namespace RixorTillApp
         public IntPtr Handle;
         public Rectangle StartRect;
         public Rectangle TargetRect;
+        public Rectangle MonitorArea;
         public Rectangle BorderDelta;
         public Rectangle LastAppliedRect;
         public double StartTickMs;
@@ -186,6 +187,73 @@ namespace RixorTillApp
 
         [DllImport("user32.dll")]
         public static extern bool SetWindowPlacement(IntPtr hWnd, ref WINDOWPLACEMENT lpwndpl);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct MONITORINFO
+        {
+            public int cbSize;
+            public RECT rcMonitor;
+            public RECT rcWork;
+            public uint dwFlags;
+        }
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+
+        [DllImport("user32.dll")]
+        public static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+        public const uint MONITOR_DEFAULTTONEAREST = 2;
+        public static readonly IntPtr HWND_TOP = IntPtr.Zero;
+
+        public static Rectangle GetMonitorBounds(IntPtr hWnd)
+        {
+            try
+            {
+                IntPtr hMon = MonitorFromWindow(hWnd, MONITOR_DEFAULTTONEAREST);
+                if (hMon != IntPtr.Zero)
+                {
+                    var mi = new MONITORINFO();
+                    mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+                    if (GetMonitorInfo(hMon, ref mi))
+                    {
+                        return Rectangle.FromLTRB(mi.rcMonitor.Left, mi.rcMonitor.Top, mi.rcMonitor.Right, mi.rcMonitor.Bottom);
+                    }
+                }
+            }
+            catch { }
+            return Screen.FromHandle(hWnd).Bounds;
+        }
+
+        public static Rectangle GetMonitorWorkArea(IntPtr hWnd)
+        {
+            try
+            {
+                IntPtr hMon = MonitorFromWindow(hWnd, MONITOR_DEFAULTTONEAREST);
+                if (hMon != IntPtr.Zero)
+                {
+                    var mi = new MONITORINFO();
+                    mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+                    if (GetMonitorInfo(hMon, ref mi))
+                    {
+                        return Rectangle.FromLTRB(mi.rcWork.Left, mi.rcWork.Top, mi.rcWork.Right, mi.rcWork.Bottom);
+                    }
+                }
+            }
+            catch { }
+            return Screen.FromHandle(hWnd).WorkingArea;
+        }
+
+        public static string GetMonitorKey(IntPtr hWnd)
+        {
+            try
+            {
+                IntPtr hMon = MonitorFromWindow(hWnd, MONITOR_DEFAULTTONEAREST);
+                if (hMon != IntPtr.Zero) return hMon.ToInt64().ToString();
+            }
+            catch { }
+            return Screen.FromHandle(hWnd).DeviceName;
+        }
 
         [DllImport("user32.dll")]
         public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
@@ -319,6 +387,7 @@ namespace RixorTillApp
         public static extern uint timeEndPeriod(uint uPeriod);
 
         public const uint SWP_NOSIZE = 0x0001;
+        public const uint SWP_NOMOVE = 0x0002;
         public const uint SWP_NOCOPYBITS = 0x0100;
         public const uint SWP_NOOWNERZORDER = 0x0200;
         public const uint SWP_DEFERERASE = 0x2000;
@@ -424,12 +493,16 @@ namespace RixorTillApp
                 if (targetHint.HasValue)
                 {
                     Rectangle t = targetHint.Value;
+                    Rectangle mon = GetMonitorBounds(hWnd);
+                    Rectangle work = GetMonitorWorkArea(hWnd);
+                    int offX = work.X - mon.X;
+                    int offY = work.Y - mon.Y;
                     wp.rcNormalPosition = new RECT
                     {
-                        Left = t.Left,
-                        Top = t.Top,
-                        Right = t.Right,
-                        Bottom = t.Bottom
+                        Left = t.Left - offX,
+                        Top = t.Top - offY,
+                        Right = t.Right - offX,
+                        Bottom = t.Bottom - offY
                     };
                 }
                 SetWindowPlacement(hWnd, ref wp);
@@ -639,10 +712,18 @@ namespace RixorTillApp
             return new Rectangle(area.X, area.Y + dy, area.Width, h);
         }
 
+        private static int ClampMasterSpan(int avail, int desired, int minMaster, int minSecondary)
+        {
+            int maxMaster = Math.Max(minMaster, avail - minSecondary);
+            if (maxMaster < minMaster) return Math.Max(1, avail / 2);
+            return Math.Max(minMaster, Math.Min(maxMaster, desired));
+        }
+
         private static Rectangle ComputeMasterStack(Rectangle area, int hGap, int vGap, int index, int count, double ratio)
         {
             int avail = Math.Max(2, area.Width - hGap);
-            int mw = Math.Max(1, Math.Min(avail - 1, (int)Math.Round(avail * ratio)));
+            int minW = Math.Min(avail / 3, 420);
+            int mw = ClampMasterSpan(avail, (int)Math.Round(avail * ratio), Math.Max(1, minW), Math.Max(1, minW));
             int sw = avail - mw;
             if (index == 0) return new Rectangle(area.X, area.Y, mw, area.Height);
             int dy, h;
@@ -653,7 +734,8 @@ namespace RixorTillApp
         private static Rectangle ComputeMasterRight(Rectangle area, int hGap, int vGap, int index, int count, double ratio)
         {
             int avail = Math.Max(2, area.Width - hGap);
-            int mw = Math.Max(1, Math.Min(avail - 1, (int)Math.Round(avail * ratio)));
+            int minW = Math.Min(avail / 3, 420);
+            int mw = ClampMasterSpan(avail, (int)Math.Round(avail * ratio), Math.Max(1, minW), Math.Max(1, minW));
             int sw = avail - mw;
             if (index == 0) return new Rectangle(area.X + sw + hGap, area.Y, mw, area.Height);
             int dy, h;
@@ -664,7 +746,8 @@ namespace RixorTillApp
         private static Rectangle ComputeMasterTop(Rectangle area, int hGap, int vGap, int index, int count, double ratio)
         {
             int avail = Math.Max(2, area.Height - vGap);
-            int mh = Math.Max(1, Math.Min(avail - 1, (int)Math.Round(avail * ratio)));
+            int minH = Math.Min(avail / 3, 340);
+            int mh = ClampMasterSpan(avail, (int)Math.Round(avail * ratio), Math.Max(1, minH), Math.Max(1, minH));
             int rh = avail - mh;
             if (index == 0) return new Rectangle(area.X, area.Y, area.Width, mh);
             int dx, w;
@@ -675,7 +758,8 @@ namespace RixorTillApp
         private static Rectangle ComputeMasterBottom(Rectangle area, int hGap, int vGap, int index, int count, double ratio)
         {
             int avail = Math.Max(2, area.Height - vGap);
-            int mh = Math.Max(1, Math.Min(avail - 1, (int)Math.Round(avail * ratio)));
+            int minH = Math.Min(avail / 3, 340);
+            int mh = ClampMasterSpan(avail, (int)Math.Round(avail * ratio), Math.Max(1, minH), Math.Max(1, minH));
             int rh = avail - mh;
             if (index == 0) return new Rectangle(area.X, area.Y + rh + vGap, area.Width, mh);
             int dx, w;
@@ -687,7 +771,9 @@ namespace RixorTillApp
         {
             if (count == 2) return ComputeMasterStack(area, hGap, vGap, index, count, ratio);
             int avail = Math.Max(3, area.Width - hGap * 2);
-            int mw = Math.Max(1, Math.Min(avail - 2, (int)Math.Round(avail * ratio)));
+            int minSideEach = Math.Min(avail / 4, 340);
+            int minMaster = Math.Min(avail / 3, 420);
+            int mw = ClampMasterSpan(avail, (int)Math.Round(avail * ratio), Math.Max(1, minMaster), Math.Max(2, minSideEach * 2));
             int side = avail - mw;
             int lw = side / 2;
             int rw = side - lw;
@@ -717,7 +803,8 @@ namespace RixorTillApp
         private static Rectangle ComputeDeck(Rectangle area, int hGap, int index, int count, double ratio)
         {
             int avail = Math.Max(2, area.Width - hGap);
-            int mw = Math.Max(1, Math.Min(avail - 1, (int)Math.Round(avail * ratio)));
+            int minW = Math.Min(avail / 3, 420);
+            int mw = ClampMasterSpan(avail, (int)Math.Round(avail * ratio), Math.Max(1, minW), Math.Max(1, minW));
             int dw = avail - mw;
             if (index == 0) return new Rectangle(area.X, area.Y, mw, area.Height);
             return new Rectangle(area.X + mw + hGap, area.Y, dw, area.Height);
@@ -1366,6 +1453,8 @@ namespace RixorTillApp
         private readonly Dictionary<IntPtr, int> _windowWorkspaces = new Dictionary<IntPtr, int>();
         private readonly Dictionary<int, string> _workspaceModes = new Dictionary<int, string>();
         private readonly List<int> _registeredHotkeys = new List<int>();
+        private readonly List<string> _failedHotkeyNames = new List<string>();
+        private bool _hotkeysRegistered;
         private int _activeWorkspace = 1;
         private int _recentWorkspace = 1;
         private IntPtr _lastForeground = IntPtr.Zero;
@@ -1433,8 +1522,11 @@ namespace RixorTillApp
 
             Shown += (s, e) =>
             {
-                RegisterGlobalHotkeys();
-                if (_config.AutoTile)
+                if (!_hotkeysRegistered)
+                {
+                    RegisterGlobalHotkeys();
+                }
+                if (_config.AutoTile && !_startHidden)
                 {
                     TileWindowsNow(null);
                 }
@@ -1497,7 +1589,7 @@ namespace RixorTillApp
         private const int HK_WS_FOCUS_BASE = 9300; // 9301..9309
         private const int HK_WS_MOVE_BASE = 9320;  // 9321..9329
 
-        private void RegisterKey(int id, uint mods, Keys key)
+        private void RegisterKey(int id, uint mods, Keys key, string label)
         {
             try
             {
@@ -1508,18 +1600,24 @@ namespace RixorTillApp
                 else
                 {
                     _failedHotkeys++;
+                    _failedHotkeyNames.Add(label);
                 }
             }
             catch
             {
                 _failedHotkeys++;
+                _failedHotkeyNames.Add(label);
             }
         }
 
         private void RegisterGlobalHotkeys()
         {
-            _registeredHotkeys.Clear();
+            if (_registeredHotkeys.Count > 0)
+            {
+                UnregisterGlobalHotkeys();
+            }
             _failedHotkeys = 0;
+            _failedHotkeyNames.Clear();
 
             uint alt = Native.MOD_ALT;
             uint altShift = Native.MOD_ALT | Native.MOD_SHIFT;
@@ -1528,70 +1626,73 @@ namespace RixorTillApp
             // 14 layout shortcuts (UNCHANGED: Alt+Ctrl+1..0 / R,D,B,S)
             foreach (var info in TilingEngine.Modes)
             {
-                RegisterKey(info.HotkeyId, altCtrl, info.HotkeyKey);
+                RegisterKey(info.HotkeyId, altCtrl, info.HotkeyKey, info.HotkeyLabel);
             }
 
             // RixorTill panel & control shortcuts
-            RegisterKey(Native.HOTKEY_CYCLE_MODE, altShift, Keys.G);
-            RegisterKey(Native.HOTKEY_TILE_NOW, altShift, Keys.T);
-            RegisterKey(Native.HOTKEY_TOGGLE_PAUSE, altShift, Keys.P);
-            RegisterKey(Native.HOTKEY_SHOW_PANEL, altShift, Keys.O);
+            RegisterKey(Native.HOTKEY_CYCLE_MODE, altShift, Keys.G, "Alt+Shift+G");
+            RegisterKey(Native.HOTKEY_TILE_NOW, altShift, Keys.T, "Alt+Shift+T");
+            RegisterKey(Native.HOTKEY_TOGGLE_PAUSE, altShift, Keys.P, "Alt+Shift+P");
+            RegisterKey(Native.HOTKEY_SHOW_PANEL, altShift, Keys.O, "Alt+Shift+O");
 
             // Real GlazeWM Focus shortcuts
-            RegisterKey(HK_FOCUS_LEFT, alt, Keys.H);
-            RegisterKey(HK_FOCUS_RIGHT, alt, Keys.L);
-            RegisterKey(HK_FOCUS_UP, alt, Keys.K);
-            RegisterKey(HK_FOCUS_DOWN, alt, Keys.J);
-            RegisterKey(HK_FOCUS_LEFT_ALT, alt, Keys.Left);
-            RegisterKey(HK_FOCUS_RIGHT_ALT, alt, Keys.Right);
-            RegisterKey(HK_FOCUS_UP_ALT, alt, Keys.Up);
-            RegisterKey(HK_FOCUS_DOWN_ALT, alt, Keys.Down);
-            RegisterKey(HK_FOCUS_CYCLE, alt, Keys.Space);
+            RegisterKey(HK_FOCUS_LEFT, alt, Keys.H, "Alt+H");
+            RegisterKey(HK_FOCUS_RIGHT, alt, Keys.L, "Alt+L");
+            RegisterKey(HK_FOCUS_UP, alt, Keys.K, "Alt+K");
+            RegisterKey(HK_FOCUS_DOWN, alt, Keys.J, "Alt+J");
+            RegisterKey(HK_FOCUS_LEFT_ALT, alt, Keys.Left, "Alt+Left");
+            RegisterKey(HK_FOCUS_RIGHT_ALT, alt, Keys.Right, "Alt+Right");
+            RegisterKey(HK_FOCUS_UP_ALT, alt, Keys.Up, "Alt+Up");
+            RegisterKey(HK_FOCUS_DOWN_ALT, alt, Keys.Down, "Alt+Down");
+            RegisterKey(HK_FOCUS_CYCLE, alt, Keys.Space, "Alt+Space");
 
             // Real GlazeWM Move/Swap shortcuts
-            RegisterKey(HK_MOVE_LEFT, altShift, Keys.H);
-            RegisterKey(HK_MOVE_RIGHT, altShift, Keys.L);
-            RegisterKey(HK_MOVE_UP, altShift, Keys.K);
-            RegisterKey(HK_MOVE_DOWN, altShift, Keys.J);
-            RegisterKey(HK_MOVE_LEFT_ALT, altShift, Keys.Left);
-            RegisterKey(HK_MOVE_RIGHT_ALT, altShift, Keys.Right);
-            RegisterKey(HK_MOVE_UP_ALT, altShift, Keys.Up);
-            RegisterKey(HK_MOVE_DOWN_ALT, altShift, Keys.Down);
+            RegisterKey(HK_MOVE_LEFT, altShift, Keys.H, "Alt+Shift+H");
+            RegisterKey(HK_MOVE_RIGHT, altShift, Keys.L, "Alt+Shift+L");
+            RegisterKey(HK_MOVE_UP, altShift, Keys.K, "Alt+Shift+K");
+            RegisterKey(HK_MOVE_DOWN, altShift, Keys.J, "Alt+Shift+J");
+            RegisterKey(HK_MOVE_LEFT_ALT, altShift, Keys.Left, "Alt+Shift+Left");
+            RegisterKey(HK_MOVE_RIGHT_ALT, altShift, Keys.Right, "Alt+Shift+Right");
+            RegisterKey(HK_MOVE_UP_ALT, altShift, Keys.Up, "Alt+Shift+Up");
+            RegisterKey(HK_MOVE_DOWN_ALT, altShift, Keys.Down, "Alt+Shift+Down");
 
             // Real GlazeWM Resize shortcuts (ratio & gap adjustments)
-            RegisterKey(HK_RESIZE_W_MINUS, alt, Keys.U);
-            RegisterKey(HK_RESIZE_W_PLUS, alt, Keys.P);
-            RegisterKey(HK_RESIZE_H_MINUS, alt, Keys.I);
-            RegisterKey(HK_RESIZE_H_PLUS, alt, Keys.O);
+            RegisterKey(HK_RESIZE_W_MINUS, alt, Keys.U, "Alt+U");
+            RegisterKey(HK_RESIZE_W_PLUS, alt, Keys.P, "Alt+P");
+            RegisterKey(HK_RESIZE_H_MINUS, alt, Keys.I, "Alt+I");
+            RegisterKey(HK_RESIZE_H_PLUS, alt, Keys.O, "Alt+O");
 
             // Real GlazeWM Window State shortcuts
-            RegisterKey(HK_TOGGLE_DIR, alt, Keys.V);
-            RegisterKey(HK_TOGGLE_FLOAT, altShift, Keys.Space);
-            RegisterKey(HK_TOGGLE_TILING, alt, Keys.T);
-            RegisterKey(HK_TOGGLE_FULLSCREEN, alt, Keys.F);
-            RegisterKey(HK_TOGGLE_MINIMIZED, alt, Keys.M);
-            RegisterKey(HK_CLOSE_WIN, altShift, Keys.Q);
-            RegisterKey(HK_LAUNCH_TERM, alt, Keys.Enter);
+            RegisterKey(HK_TOGGLE_DIR, alt, Keys.V, "Alt+V");
+            RegisterKey(HK_TOGGLE_FLOAT, altShift, Keys.Space, "Alt+Shift+Space");
+            RegisterKey(HK_TOGGLE_TILING, alt, Keys.T, "Alt+T");
+            RegisterKey(HK_TOGGLE_FULLSCREEN, alt, Keys.F, "Alt+F");
+            RegisterKey(HK_TOGGLE_MINIMIZED, alt, Keys.M, "Alt+M");
+            RegisterKey(HK_CLOSE_WIN, altShift, Keys.Q, "Alt+Shift+Q");
+            RegisterKey(HK_LAUNCH_TERM, alt, Keys.Enter, "Alt+Enter");
 
             // Real GlazeWM WM Control shortcuts
-            RegisterKey(HK_EXIT, altShift, Keys.E);
-            RegisterKey(HK_RELOAD, altShift, Keys.R);
-            RegisterKey(HK_REDRAW, altShift, Keys.W);
+            RegisterKey(HK_EXIT, altShift, Keys.E, "Alt+Shift+E");
+            RegisterKey(HK_RELOAD, altShift, Keys.R, "Alt+Shift+R");
+            RegisterKey(HK_REDRAW, altShift, Keys.W, "Alt+Shift+W");
 
             // Real GlazeWM Workspaces (1..9) & cycling
-            RegisterKey(HK_WS_NEXT, alt, Keys.S);
-            RegisterKey(HK_WS_PREV, alt, Keys.A);
-            RegisterKey(HK_WS_RECENT, alt, Keys.D);
+            RegisterKey(HK_WS_NEXT, alt, Keys.S, "Alt+S");
+            RegisterKey(HK_WS_PREV, alt, Keys.A, "Alt+A");
+            RegisterKey(HK_WS_RECENT, alt, Keys.D, "Alt+D");
             for (int ws = 1; ws <= 9; ws++)
             {
                 Keys digit = (Keys)((int)Keys.D0 + ws);
-                RegisterKey(HK_WS_FOCUS_BASE + ws, alt, digit);
-                RegisterKey(HK_WS_MOVE_BASE + ws, altShift, digit);
+                RegisterKey(HK_WS_FOCUS_BASE + ws, alt, digit, "Alt+" + ws);
+                RegisterKey(HK_WS_MOVE_BASE + ws, altShift, digit, "Alt+Shift+" + ws);
             }
+
+            _hotkeysRegistered = true;
 
             if (_failedHotkeys > 0)
             {
-                SetStatus(string.Format("Ready ({0} hotkey(s) in use by other apps)", _failedHotkeys), false);
+                string sample = string.Join(", ", _failedHotkeyNames.Take(4));
+                SetStatus(string.Format("Hotkey conflict ({0}): {1}{2}", _failedHotkeys, sample, _failedHotkeyNames.Count > 4 ? "…" : ""), false);
             }
         }
 
@@ -1602,6 +1703,7 @@ namespace RixorTillApp
                 try { Native.UnregisterHotKey(Handle, id); } catch { }
             }
             _registeredHotkeys.Clear();
+            _hotkeysRegistered = false;
         }
 
         protected override void WndProc(ref Message m)
@@ -1789,6 +1891,12 @@ namespace RixorTillApp
 
             if (best != null)
             {
+                var mode = TilingEngine.ParseMode(_config.TilingMode);
+                if (mode == TilingMode.Monocle || mode == TilingMode.Deck)
+                {
+                    Native.SetWindowPos(best.Handle, Native.HWND_TOP, 0, 0, 0, 0,
+                        Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER);
+                }
                 Native.SetForegroundWindow(best.Handle);
             }
         }
@@ -1800,6 +1908,12 @@ namespace RixorTillApp
             IntPtr fg = Native.GetForegroundWindow();
             int idx = windows.FindIndex(w => w.Handle == fg);
             var next = windows[(idx + 1) % windows.Count];
+            var mode = TilingEngine.ParseMode(_config.TilingMode);
+            if (mode == TilingMode.Monocle || mode == TilingMode.Deck)
+            {
+                Native.SetWindowPos(next.Handle, Native.HWND_TOP, 0, 0, 0, 0,
+                    Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER);
+            }
             Native.SetForegroundWindow(next.Handle);
         }
 
@@ -2841,7 +2955,7 @@ namespace RixorTillApp
             if (_config.FocusedBorderEnabled && activeSet.Contains(fg) && !_floatingWindows.Contains(fg) && !Native.IsIconic(fg) && !Native.IsZoomed(fg))
             {
                 Rectangle r = Native.GetVisualRect(fg);
-                var screen = Screen.FromHandle(fg).Bounds;
+                var screen = Native.GetMonitorBounds(fg);
                 bool isTrueFullscreen = r.Width >= screen.Width && r.Height >= screen.Height;
                 if (!isTrueFullscreen && r.Width > 80 && r.Height > 60)
                 {
@@ -3075,7 +3189,8 @@ namespace RixorTillApp
                 }
             }
 
-            // Final settle frame applies exact target bounds with SWP_FRAMECHANGED once.
+            // Final settle frame applies exact target bounds with SWP_FRAMECHANGED once,
+            // and clamps windows that enforce a minimum size so they never clip off-screen.
             if (finalMoves.Count > 0)
             {
                 const uint endFlags = Native.SWP_NOZORDER | Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER | Native.SWP_FRAMECHANGED;
@@ -3083,6 +3198,15 @@ namespace RixorTillApp
                 {
                     Rectangle adj = Native.ComputeAdjustedFrame(anim.TargetRect, anim.BorderDelta);
                     Native.SetWindowPos(anim.Handle, IntPtr.Zero, adj.X, adj.Y, adj.Width, adj.Height, endFlags);
+                    if (!anim.MonitorArea.IsEmpty)
+                    {
+                        ClampWindowInsideArea(anim.Handle, anim.MonitorArea);
+                    }
+                    if (anim.Handle == fg)
+                    {
+                        fgMoved = true;
+                        fgTarget = Native.GetVisualRect(anim.Handle);
+                    }
                 }
             }
 
@@ -3095,6 +3219,55 @@ namespace RixorTillApp
             if (_animations.Count == 0)
             {
                 SetHighResTimer(false);
+            }
+        }
+
+        private void ClampWindowInsideArea(IntPtr hWnd, Rectangle area)
+        {
+            if (Native.IsZoomed(hWnd) || Native.IsIconic(hWnd)) return;
+            Rectangle actual = Native.GetVisualRect(hWnd);
+            if (actual.IsEmpty) return;
+
+            int newX = actual.X;
+            int newY = actual.Y;
+            if (actual.Right > area.Right) newX = Math.Max(area.X, area.Right - actual.Width);
+            if (actual.Bottom > area.Bottom) newY = Math.Max(area.Y, area.Bottom - actual.Height);
+            if (newX < area.X) newX = area.X;
+            if (newY < area.Y) newY = area.Y;
+
+            if (newX != actual.X || newY != actual.Y)
+            {
+                Rectangle delta = Native.GetBorderDelta(hWnd);
+                Rectangle shifted = new Rectangle(newX, newY, actual.Width, actual.Height);
+                Rectangle adj = Native.ComputeAdjustedFrame(shifted, delta);
+                Native.SetWindowPos(hWnd, IntPtr.Zero, adj.X, adj.Y, adj.Width, adj.Height,
+                    Native.SWP_NOZORDER | Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER);
+                _lastTargets[hWnd] = shifted;
+            }
+        }
+
+        private void RaiseStackedWindow(TilingMode mode, List<WindowItem> groupWins)
+        {
+            if (groupWins.Count < 2) return;
+            if (mode != TilingMode.Monocle && mode != TilingMode.Deck) return;
+
+            IntPtr fg = Native.GetForegroundWindow();
+            IntPtr toRaise = IntPtr.Zero;
+            if (mode == TilingMode.Monocle)
+            {
+                toRaise = groupWins.Any(w => w.Handle == fg) ? fg : groupWins[0].Handle;
+            }
+            else if (mode == TilingMode.Deck)
+            {
+                var deck = groupWins.Skip(1).ToList();
+                if (deck.Count == 0) return;
+                toRaise = deck.Any(w => w.Handle == fg) ? fg : deck[0].Handle;
+            }
+
+            if (toRaise != IntPtr.Zero && Native.IsWindow(toRaise))
+            {
+                Native.SetWindowPos(toRaise, Native.HWND_TOP, 0, 0, 0, 0,
+                    Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER);
             }
         }
 
@@ -3124,7 +3297,7 @@ namespace RixorTillApp
 
                     if (Native.IsZoomed(w.Handle)) return false;
                     Rectangle r = Native.GetVisualRect(w.Handle);
-                    var screen = Screen.FromHandle(w.Handle).Bounds;
+                    var screen = Native.GetMonitorBounds(w.Handle);
                     bool isTrueFullscreen = r.Width >= screen.Width && r.Height >= screen.Height;
                     return !isTrueFullscreen;
                 }).ToList();
@@ -3141,16 +3314,18 @@ namespace RixorTillApp
             _animations.Clear();
             _lastTargets.Clear();
 
-            // Multi-monitor tiling: arrange each monitor's windows independently inside its own working area.
-            var byMonitor = windows.GroupBy(w => Screen.FromHandle(w.Handle).DeviceName);
+            // Multi-monitor tiling: arrange each monitor's windows independently inside its exact physical work area.
+            var byMonitor = windows.GroupBy(w => Native.GetMonitorKey(w.Handle));
             int globalIndex = 0;
 
             foreach (var group in byMonitor)
             {
                 var groupWins = group.ToList();
-                Rectangle work = Screen.FromHandle(groupWins[0].Handle).WorkingArea;
+                Rectangle work = Native.GetMonitorWorkArea(groupWins[0].Handle);
                 int topBarHeight = DetectTopBarHeight(work);
-                int topStart = Math.Max(work.Y + _config.OuterGap, work.Y + topBarHeight + Math.Max(6, _config.OuterGap / 2));
+                int topStart = topBarHeight > 0
+                    ? Math.Max(work.Y + _config.OuterGap, work.Y + topBarHeight + Math.Max(6, _config.OuterGap / 2))
+                    : work.Y + _config.OuterGap;
                 Rectangle area = new Rectangle(
                     work.X + _config.OuterGap,
                     topStart,
@@ -3180,7 +3355,8 @@ namespace RixorTillApp
                     }
 
                     bool isNew = newlyOpened != null && newlyOpened.Contains(w.Handle);
-                    if (Native.IsZoomed(w.Handle))
+                    bool wasZoomed = Native.IsZoomed(w.Handle);
+                    if (wasZoomed)
                     {
                         Rectangle initialHint = (_config.AnimateWindows && isNew)
                             ? BuildNewWindowStartRect(target, style)
@@ -3203,6 +3379,7 @@ namespace RixorTillApp
                             Handle = w.Handle,
                             StartRect = start,
                             TargetRect = target,
+                            MonitorArea = area,
                             BorderDelta = borderDelta,
                             LastAppliedRect = start,
                             StartTickMs = _clock.Elapsed.TotalMilliseconds + (globalIndex * Math.Max(0, _config.AnimationStaggerMs)),
@@ -3214,9 +3391,12 @@ namespace RixorTillApp
                     else
                     {
                         Native.SetVisualRect(w.Handle, target);
+                        ClampWindowInsideArea(w.Handle, area);
                     }
                     globalIndex++;
                 }
+
+                RaiseStackedWindow(mode, groupWins);
             }
 
             if (_animations.Count > 0)
