@@ -100,7 +100,7 @@ impl TilingMode {
     Self::ALL[(idx + Self::ALL.len() - 1) % Self::ALL.len()]
   }
 
-  /// Returns the canonical snake_case name of this tiling mode.
+  /// Returns the canonical `snake_case` name of this tiling mode.
   #[must_use]
   pub fn as_str(self) -> &'static str {
     match self {
