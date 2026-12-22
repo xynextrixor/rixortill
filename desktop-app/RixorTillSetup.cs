@@ -7,6 +7,11 @@ using System.Reflection;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
+[assembly: AssemblyTitle("RixorTill Setup")]
+[assembly: AssemblyProduct("RixorTill")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
+
 namespace RixorTillInstaller
 {
     public class SetupForm : Form
@@ -30,7 +35,7 @@ namespace RixorTillInstaller
             _desktopShortcut = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "RixorTill.lnk");
             _startMenuShortcut = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.StartMenu), "Programs", "RixorTill.lnk");
 
-            Text = "RixorTill Setup";
+            Text = "RixorTill Setup v1.1.0";
             Size = new Size(490, 360);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
@@ -289,7 +294,7 @@ namespace RixorTillInstaller
             {
                 if (key == null) return;
                 key.SetValue("DisplayName", "RixorTill");
-                key.SetValue("DisplayVersion", "1.0.0");
+                key.SetValue("DisplayVersion", "1.1.0");
                 key.SetValue("Publisher", "RixorTill");
                 key.SetValue("DisplayIcon", exePath + ",0");
                 key.SetValue("InstallLocation", installDir);

@@ -12,6 +12,11 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
+[assembly: System.Reflection.AssemblyTitle("RixorTill")]
+[assembly: System.Reflection.AssemblyProduct("RixorTill")]
+[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
+
 namespace RixorTillApp
 {
     public enum TilingMode
@@ -1385,7 +1390,7 @@ namespace RixorTillApp
             _config = LoadConfig();
             RecoverHiddenWindowsFromPreviousCrash();
 
-            Text = "RixorTill — Multi-Mode Tiling Manager";
+            Text = "RixorTill v1.1.0 — Multi-Mode Tiling Manager";
             Size = new Size(1060, 720);
             MinimumSize = new Size(920, 620);
             StartPosition = FormStartPosition.CenterScreen;
