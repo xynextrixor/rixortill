@@ -10,7 +10,7 @@
 
 **A fast, multi-mode tiling window manager for Windows with smooth animated layouts, glowing focus borders, and full GlazeWM-compatible shortcuts.**
 
-[![Release](https://img.shields.io/github/v/release/xynextrixor/rixortill?color=22d3ee&label=Download)](https://github.com/xynextrixor/rixortill/releases/tag/v1.1.0)
+[![Release](https://img.shields.io/github/v/release/xynextrixor/rixortill?color=22d3ee&label=Download)](https://github.com/xynextrixor/rixortill/releases/tag/v1.1.1)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0ea5e9)](#installation)
 [![Modes](https://img.shields.io/badge/tiling%20modes-14-34d399)](#all-14-tiling-modes)
 [![License](https://img.shields.io/badge/license-GPL--3.0-a78bfa)](./LICENSE.md)
@@ -38,7 +38,7 @@
 RixorTill automatically organizes your open Windows apps into neat, non-overlapping layouts the moment they open — with **smooth spring animations**, a **glowing border around the active window**, **unfocused window dimming**, **rounded/sharp corners**, and **9 virtual workspaces**.
 
 It ships in two ways inside this repository:
-- **Ready-to-install Windows Desktop App** ([`RixorTill-Setup.exe`](https://github.com/xynextrixor/rixortill/releases/tag/v1.1.0)) — zero extra tools required. Works out of the box on Windows 10 & 11.
+- **Ready-to-install Windows Desktop App** ([`RixorTill-Setup.exe`](https://github.com/xynextrixor/rixortill/releases/tag/v1.1.1)) — zero extra tools required. Works out of the box on Windows 10 & 11.
 - **Rust Window Manager Core** (`packages/`) — multi-crate workspace forked from [GlazeWM](https://github.com/glzr-io/glazewm) with all 14 `TilingMode` layouts implemented.
 
 ---
@@ -55,7 +55,7 @@ flowchart LR
     D --> E["5. Press Alt+Ctrl+1..0\nto switch layouts!"]
 ```
 
-1. Download **`RixorTill-Setup.exe`** from the [**v1.1.0 Release Page**](https://github.com/xynextrixor/rixortill/releases/tag/v1.1.0).
+1. Download **`RixorTill-Setup.exe`** from the [**v1.1.1 Release Page**](https://github.com/xynextrixor/rixortill/releases/tag/v1.1.1).
 2. Double-click **`RixorTill-Setup.exe`**.
    - If Windows SmartScreen appears (unsigned local build), click **More info → Run anyway**.
 3. Leave the checkboxes selected and click **Install**:

@@ -14,8 +14,8 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("RixorTill")]
 [assembly: System.Reflection.AssemblyProduct("RixorTill")]
-[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.1.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.1.1.0")]
 
 namespace RixorTillApp
 {
@@ -100,9 +100,25 @@ namespace RixorTillApp
         }
     }
 
+    public class AppRule
+    {
+        public string ProcessName = "";
+        public string Action = "Float"; // "Float", "Ignore", "Workspace"
+        public int Workspace = 1;       // 1..9 when Action == "Workspace"
+
+        public override string ToString()
+        {
+            if (string.Equals(Action, "Workspace", StringComparison.OrdinalIgnoreCase))
+            {
+                return string.Format("{0}   →   Open on Workspace {1}", ProcessName, Math.Max(1, Math.Min(9, Workspace)));
+            }
+            return string.Format("{0}   →   Always {1}", ProcessName, Action);
+        }
+    }
+
     public class AppConfig
     {
-        public int ConfigVersion = 5;
+        public int ConfigVersion = 6;
         public string TilingMode = "master_stack";
         public double MasterRatio = 0.55;
         public int InnerGap = 10;
@@ -119,6 +135,7 @@ namespace RixorTillApp
         public bool DimUnfocused = false;
         public int UnfocusedOpacity = 96;
         public List<string> ExcludedProcesses = new List<string>();
+        public List<AppRule> AppRules = new List<AppRule>();
     }
 
     public class WindowItem
@@ -1090,6 +1107,354 @@ namespace RixorTillApp
         }
     }
 
+    internal class OsdPillOverlay : Form
+    {
+        private readonly System.Windows.Forms.Timer _fadeTimer;
+        private readonly Stopwatch _sw = new Stopwatch();
+        private string _text = "";
+        private string _sub = "";
+        private Color _accent = Color.FromArgb(34, 211, 238);
+        private const int HoldMs = 680;
+        private const int FadeMs = 240;
+
+        public OsdPillOverlay()
+        {
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            TopMost = true;
+            Enabled = false;
+
+            _fadeTimer = new System.Windows.Forms.Timer { Interval = 16 };
+            _fadeTimer.Tick += FadeTimer_Tick;
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ExStyle |= Native.WS_EX_LAYERED | Native.WS_EX_TRANSPARENT | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE;
+                return cp;
+            }
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        public void ShowMessage(string title, string subtitle, Color accent, IntPtr contextHwnd)
+        {
+            _text = title ?? "";
+            _sub = subtitle ?? "";
+            _accent = accent;
+            _sw.Restart();
+            if (!Visible) Show();
+            Render(255, contextHwnd);
+            if (!_fadeTimer.Enabled) _fadeTimer.Start();
+        }
+
+        private void FadeTimer_Tick(object sender, EventArgs e)
+        {
+            long elapsed = _sw.ElapsedMilliseconds;
+            if (elapsed < HoldMs) return;
+            if (elapsed >= HoldMs + FadeMs)
+            {
+                _fadeTimer.Stop();
+                if (Visible) Hide();
+                return;
+            }
+            double frac = 1.0 - (elapsed - HoldMs) / (double)FadeMs;
+            byte alpha = (byte)Math.Max(0, Math.Min(255, (int)Math.Round(frac * 255.0)));
+            Render(alpha, Native.GetForegroundWindow());
+        }
+
+        private void Render(byte alpha, IntPtr contextHwnd)
+        {
+            using (var titleFont = new Font("Segoe UI", 11.5f, FontStyle.Bold))
+            using (var subFont = new Font("Segoe UI", 8.8f, FontStyle.Regular))
+            using (var measureBmp = new Bitmap(4, 4))
+            using (var mg = Graphics.FromImage(measureBmp))
+            {
+                SizeF ts = mg.MeasureString(_text, titleFont);
+                SizeF ss = string.IsNullOrEmpty(_sub) ? SizeF.Empty : mg.MeasureString(_sub, subFont);
+                int padX = 22;
+                int w = Math.Max(180, (int)Math.Ceiling(Math.Max(ts.Width, ss.Width)) + padX * 2 + 16);
+                int h = string.IsNullOrEmpty(_sub) ? 46 : 62;
+
+                Rectangle work = (contextHwnd != IntPtr.Zero && Native.IsWindow(contextHwnd))
+                    ? Native.GetMonitorWorkArea(contextHwnd)
+                    : Screen.PrimaryScreen.WorkingArea;
+                int x = work.X + (work.Width - w) / 2;
+                int y = work.Bottom - h - 42;
+
+                using (var bmp = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                    g.Clear(Color.Transparent);
+
+                    var box = new Rectangle(1, 1, w - 3, h - 3);
+                    using (var path = ModeCard.RoundRect(box, h / 2 - 2))
+                    using (var bg = new SolidBrush(Color.FromArgb(236, 13, 20, 34)))
+                    using (var border = new Pen(Color.FromArgb(210, _accent.R, _accent.G, _accent.B), 1.8f))
+                    {
+                        g.FillPath(bg, path);
+                        g.DrawPath(border, path);
+                    }
+
+                    // Accent dot
+                    int dotY = (h - 10) / 2;
+                    using (var dotBrush = new SolidBrush(_accent))
+                    {
+                        g.FillEllipse(dotBrush, padX - 8, dotY, 10, 10);
+                    }
+
+                    int textX = padX + 10;
+                    if (string.IsNullOrEmpty(_sub))
+                    {
+                        g.DrawString(_text, titleFont, Brushes.White, textX, (h - ts.Height) / 2f);
+                    }
+                    else
+                    {
+                        g.DrawString(_text, titleFont, Brushes.White, textX, 10f);
+                        using (var subBrush = new SolidBrush(Color.FromArgb(165, 180, 202)))
+                        {
+                            g.DrawString(_sub, subFont, subBrush, textX, 34f);
+                        }
+                    }
+
+                    IntPtr screenDc = Native.GetDC(IntPtr.Zero);
+                    IntPtr memDc = Native.CreateCompatibleDC(screenDc);
+                    IntPtr hBitmap = IntPtr.Zero;
+                    IntPtr oldBitmap = IntPtr.Zero;
+                    try
+                    {
+                        hBitmap = bmp.GetHbitmap(Color.FromArgb(0));
+                        oldBitmap = Native.SelectObject(memDc, hBitmap);
+                        var size = new Native.SIZE(w, h);
+                        var pointSrc = new Native.POINT { X = 0, Y = 0 };
+                        var topPos = new Native.POINT { X = x, Y = y };
+                        var blend = new Native.BLENDFUNCTION
+                        {
+                            BlendOp = Native.AC_SRC_OVER,
+                            BlendFlags = 0,
+                            SourceConstantAlpha = alpha,
+                            AlphaFormat = Native.AC_SRC_ALPHA
+                        };
+                        Native.UpdateLayeredWindow(Handle, screenDc, ref topPos, ref size, memDc, ref pointSrc, 0, ref blend, Native.ULW_ALPHA);
+                    }
+                    finally
+                    {
+                        Native.ReleaseDC(IntPtr.Zero, screenDc);
+                        if (hBitmap != IntPtr.Zero)
+                        {
+                            Native.SelectObject(memDc, oldBitmap);
+                            Native.DeleteObject(hBitmap);
+                        }
+                        Native.DeleteDC(memDc);
+                    }
+                }
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _fadeTimer.Stop();
+                _fadeTimer.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+    }
+
+    internal class AppRulesDialog : Form
+    {
+        private readonly List<AppRule> _rules;
+        private readonly ListBox _list;
+        private readonly ComboBox _procBox;
+        private readonly ComboBox _actionBox;
+        private readonly NumericUpDown _wsNum;
+        private readonly Label _wsLbl;
+
+        public AppRulesDialog(List<AppRule> rules, IEnumerable<string> runningProcesses)
+        {
+            _rules = rules ?? new List<AppRule>();
+
+            Text = "RixorTill — Custom App Rules";
+            Size = new Size(520, 400);
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            StartPosition = FormStartPosition.CenterParent;
+            BackColor = Color.FromArgb(12, 16, 23);
+            ForeColor = Color.FromArgb(238, 242, 247);
+            Font = new Font("Segoe UI", 9f);
+
+            var hdr = new Label
+            {
+                Text = "ALWAYS FLOAT, IGNORE, OR PIN APPS TO A WORKSPACE",
+                Location = new Point(18, 16),
+                AutoSize = true,
+                Font = new Font("Segoe UI", 8f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(34, 211, 238)
+            };
+            Controls.Add(hdr);
+
+            _list = new ListBox
+            {
+                Location = new Point(18, 42),
+                Size = new Size(468, 175),
+                BackColor = Color.FromArgb(17, 23, 33),
+                ForeColor = Color.FromArgb(226, 232, 240),
+                BorderStyle = BorderStyle.FixedSingle
+            };
+            _list.SelectedIndexChanged += List_SelectedIndexChanged;
+            Controls.Add(_list);
+
+            var procLbl = new Label { Text = "Process name (e.g. calc, obs64, brave)", Location = new Point(18, 228), AutoSize = true, ForeColor = Color.FromArgb(148, 163, 184), Font = new Font("Segoe UI", 8f) };
+            _procBox = new ComboBox
+            {
+                Location = new Point(18, 248),
+                Size = new Size(196, 26),
+                BackColor = Color.FromArgb(17, 23, 33),
+                ForeColor = Color.FromArgb(238, 242, 247),
+                DropDownStyle = ComboBoxStyle.DropDown
+            };
+            if (runningProcesses != null)
+            {
+                foreach (var p in runningProcesses.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n => n))
+                {
+                    _procBox.Items.Add(p);
+                }
+            }
+            Controls.Add(procLbl);
+            Controls.Add(_procBox);
+
+            var actLbl = new Label { Text = "Action", Location = new Point(226, 228), AutoSize = true, ForeColor = Color.FromArgb(148, 163, 184), Font = new Font("Segoe UI", 8f) };
+            _actionBox = new ComboBox
+            {
+                Location = new Point(226, 248),
+                Size = new Size(132, 26),
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                BackColor = Color.FromArgb(17, 23, 33),
+                ForeColor = Color.FromArgb(238, 242, 247)
+            };
+            _actionBox.Items.AddRange(new object[] { "Float", "Ignore", "Workspace" });
+            _actionBox.SelectedIndex = 0;
+            _actionBox.SelectedIndexChanged += (s, e) => UpdateWsVisibility();
+            Controls.Add(actLbl);
+            Controls.Add(_actionBox);
+
+            _wsLbl = new Label { Text = "Workspace", Location = new Point(370, 228), AutoSize = true, ForeColor = Color.FromArgb(148, 163, 184), Font = new Font("Segoe UI", 8f) };
+            _wsNum = new NumericUpDown
+            {
+                Location = new Point(370, 248),
+                Size = new Size(116, 26),
+                Minimum = 1,
+                Maximum = 9,
+                Value = 1,
+                BackColor = Color.FromArgb(17, 23, 33),
+                ForeColor = Color.FromArgb(238, 242, 247)
+            };
+            Controls.Add(_wsLbl);
+            Controls.Add(_wsNum);
+
+            var addBtn = MakeDialogBtn("Add / Update", Color.FromArgb(34, 211, 238), Color.FromArgb(6, 19, 31), new Point(18, 294), new Size(140, 34));
+            addBtn.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
+            addBtn.Click += AddBtn_Click;
+
+            var removeBtn = MakeDialogBtn("Remove Selected", Color.FromArgb(46, 22, 30), Color.FromArgb(251, 113, 133), new Point(170, 294), new Size(140, 34));
+            removeBtn.Click += RemoveBtn_Click;
+
+            var doneBtn = MakeDialogBtn("Done", Color.FromArgb(30, 41, 59), Color.FromArgb(226, 232, 240), new Point(376, 294), new Size(110, 34));
+            doneBtn.Click += (s, e) => { DialogResult = DialogResult.OK; Close(); };
+
+            Controls.Add(addBtn);
+            Controls.Add(removeBtn);
+            Controls.Add(doneBtn);
+
+            UpdateWsVisibility();
+            RefreshList();
+        }
+
+        private static Button MakeDialogBtn(string text, Color bg, Color fg, Point loc, Size size)
+        {
+            var b = new Button
+            {
+                Text = text,
+                BackColor = bg,
+                ForeColor = fg,
+                FlatStyle = FlatStyle.Flat,
+                Location = loc,
+                Size = size,
+                Cursor = Cursors.Hand
+            };
+            b.FlatAppearance.BorderSize = 0;
+            return b;
+        }
+
+        private void UpdateWsVisibility()
+        {
+            bool isWs = string.Equals(Convert.ToString(_actionBox.SelectedItem), "Workspace", StringComparison.OrdinalIgnoreCase);
+            _wsLbl.Visible = isWs;
+            _wsNum.Visible = isWs;
+        }
+
+        private void RefreshList()
+        {
+            _list.BeginUpdate();
+            _list.Items.Clear();
+            foreach (var r in _rules) _list.Items.Add(r);
+            _list.EndUpdate();
+        }
+
+        private void List_SelectedIndexChanged(object sender, EventArgs e)
+        {
+            var sel = _list.SelectedItem as AppRule;
+            if (sel == null) return;
+            _procBox.Text = sel.ProcessName;
+            int idx = _actionBox.Items.IndexOf(sel.Action);
+            _actionBox.SelectedIndex = idx >= 0 ? idx : 0;
+            _wsNum.Value = Math.Max(1, Math.Min(9, sel.Workspace));
+            UpdateWsVisibility();
+        }
+
+        private void AddBtn_Click(object sender, EventArgs e)
+        {
+            string proc = (_procBox.Text ?? "").Trim();
+            if (proc.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                proc = proc.Substring(0, proc.Length - 4).Trim();
+            }
+            if (string.IsNullOrEmpty(proc)) return;
+
+            string action = Convert.ToString(_actionBox.SelectedItem) ?? "Float";
+            int ws = (int)_wsNum.Value;
+
+            var existing = _rules.FirstOrDefault(r => string.Equals(r.ProcessName, proc, StringComparison.OrdinalIgnoreCase));
+            if (existing != null)
+            {
+                existing.ProcessName = proc;
+                existing.Action = action;
+                existing.Workspace = ws;
+            }
+            else
+            {
+                _rules.Add(new AppRule { ProcessName = proc, Action = action, Workspace = ws });
+            }
+            RefreshList();
+        }
+
+        private void RemoveBtn_Click(object sender, EventArgs e)
+        {
+            var sel = _list.SelectedItem as AppRule;
+            if (sel == null) return;
+            _rules.Remove(sel);
+            RefreshList();
+        }
+    }
+
     public class ModeCard : Control
     {
         public ModeInfo Info { get; private set; }
@@ -1447,6 +1812,10 @@ namespace RixorTillApp
         private ListBox _windowList;
         private NotifyIcon _tray;
         private GlowBorderOverlay _glowOverlay;
+        private OsdPillOverlay _osd;
+        private IntPtr _dragHwnd = IntPtr.Zero;
+        private Rectangle _dragStartRect = Rectangle.Empty;
+        private bool _wasLeftDown;
         private readonly HashSet<IntPtr> _styledWindows = new HashSet<IntPtr>();
         private readonly HashSet<IntPtr> _floatingWindows = new HashSet<IntPtr>();
         private readonly List<IntPtr> _windowOrder = new List<IntPtr>();
@@ -1479,7 +1848,7 @@ namespace RixorTillApp
             _config = LoadConfig();
             RecoverHiddenWindowsFromPreviousCrash();
 
-            Text = "RixorTill v1.1.0 — Multi-Mode Tiling Manager";
+            Text = "RixorTill v1.1.1 — Multi-Mode Tiling Manager";
             Size = new Size(1060, 720);
             MinimumSize = new Size(920, 620);
             StartPosition = FormStartPosition.CenterScreen;
@@ -1490,6 +1859,7 @@ namespace RixorTillApp
             Icon = _appIcon;
 
             _glowOverlay = new GlowBorderOverlay();
+            _osd = new OsdPillOverlay();
 
             BuildUi();
             BuildTray();
@@ -1715,6 +2085,18 @@ namespace RixorTillApp
             base.WndProc(ref m);
         }
 
+        private void ShowOsd(string title, string subtitle)
+        {
+            try
+            {
+                if (_osd != null)
+                {
+                    _osd.ShowMessage(title, subtitle, ThemePalette.GetAccent(_config.ThemeColor), Native.GetForegroundWindow());
+                }
+            }
+            catch { }
+        }
+
         private void HandleHotkey(int id)
         {
             // 14 Layout shortcuts (Alt+Ctrl+...)
@@ -1723,7 +2105,7 @@ namespace RixorTillApp
                 if (info.HotkeyId == id)
                 {
                     SelectMode(info.Mode, true);
-                    _tray.ShowBalloonTip(800, "RixorTill", "Mode: " + info.Title + " (" + info.HotkeyLabel + ")", ToolTipIcon.Info);
+                    ShowOsd(info.Title, "Workspace " + _activeWorkspace + "  •  " + info.HotkeyLabel);
                     return;
                 }
             }
@@ -1745,11 +2127,12 @@ namespace RixorTillApp
                     int idx = LayoutEngineIndex(_config.TilingMode);
                     var next = TilingEngine.Modes[(idx + 1) % TilingEngine.Modes.Count];
                     SelectMode(next.Mode, true);
-                    _tray.ShowBalloonTip(800, "RixorTill", "Mode: " + next.Title, ToolTipIcon.Info);
+                    ShowOsd(next.Title, "Workspace " + _activeWorkspace + "  •  " + next.HotkeyLabel);
                     break;
                 case Native.HOTKEY_TILE_NOW:
                 case HK_REDRAW:
                     TileWindowsNow(null);
+                    ShowOsd("Tiled Windows", "Workspace " + _activeWorkspace + "  •  " + _config.TilingMode);
                     break;
                 case Native.HOTKEY_TOGGLE_PAUSE:
                     _config.AutoTile = !_config.AutoTile;
@@ -1757,7 +2140,7 @@ namespace RixorTillApp
                     SaveConfig();
                     string msg = _config.AutoTile ? "Auto-tiling resumed" : "Auto-tiling paused";
                     SetStatus(msg, _config.AutoTile);
-                    _tray.ShowBalloonTip(800, "RixorTill", msg, ToolTipIcon.Info);
+                    ShowOsd(msg, _config.AutoTile ? "New windows will auto-tile" : "Press Alt+Shift+P to resume");
                     break;
                 case Native.HOTKEY_SHOW_PANEL:
                     if (Visible) Hide();
@@ -2003,7 +2386,7 @@ namespace RixorTillApp
             else if (mode == TilingMode.Rows) next = TilingMode.Columns;
             else next = TilingMode.MasterStack;
             SelectMode(next, true);
-            _tray.ShowBalloonTip(700, "RixorTill", "Mode: " + next, ToolTipIcon.Info);
+            ShowOsd(next.ToString(), "Rotated orientation");
         }
 
         private void ToggleFocusedFloating(bool centerWhenFloating)
@@ -2127,7 +2510,7 @@ namespace RixorTillApp
             }
 
             SetStatus("Workspace " + _activeWorkspace + " — " + _config.TilingMode, true);
-            _tray.ShowBalloonTip(700, "RixorTill", "Workspace " + _activeWorkspace, ToolTipIcon.Info);
+            ShowOsd("Workspace " + _activeWorkspace, _config.TilingMode);
 
             var visible = GetManageableWindows();
             if (visible.Count > 0)
@@ -2641,9 +3024,12 @@ namespace RixorTillApp
 
             // Open windows list
             var winHdr = new Label { Text = "DETECTED WINDOWS", Font = new Font("Segoe UI", 8f, FontStyle.Bold), ForeColor = Color.FromArgb(148, 163, 184), Location = new Point(12, y), AutoSize = true };
+            var rulesBtn = new LinkLabel { Text = "App Rules…", Location = new Point(182, y), AutoSize = true, LinkColor = Color.FromArgb(34, 211, 238), Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            rulesBtn.Click += (s, e) => OpenAppRulesDialog();
             var refreshBtn = new LinkLabel { Text = "Refresh", Location = new Point(262, y), AutoSize = true, LinkColor = Color.FromArgb(56, 189, 248), Anchor = AnchorStyles.Top | AnchorStyles.Right };
             refreshBtn.Click += (s, e) => RefreshWindowList();
             rightCard.Controls.Add(winHdr);
+            rightCard.Controls.Add(rulesBtn);
             rightCard.Controls.Add(refreshBtn);
             y += 20;
 
@@ -2786,6 +3172,11 @@ namespace RixorTillApp
             {
                 _glowOverlay.HideOverlay();
                 _glowOverlay.Dispose();
+            }
+            if (_osd != null)
+            {
+                _osd.Dispose();
+                _osd = null;
             }
             if (_logoBitmap != null) { _logoBitmap.Dispose(); _logoBitmap = null; }
             if (_appIcon != null) { _appIcon.Dispose(); _appIcon = null; }
@@ -3018,6 +3409,117 @@ namespace RixorTillApp
             return AnimationStyle.EaseOutCubic;
         }
 
+        private void OpenAppRulesDialog()
+        {
+            if (_config.AppRules == null) _config.AppRules = new List<AppRule>();
+            var running = new List<string>();
+            foreach (var w in GetManageableWindows())
+            {
+                if (!string.IsNullOrEmpty(w.ProcessName)) running.Add(w.ProcessName);
+            }
+            // Also include currently running titled processes so floated/ignored apps can be picked easily.
+            try
+            {
+                foreach (var p in Process.GetProcesses())
+                {
+                    if (p.MainWindowHandle != IntPtr.Zero && !string.IsNullOrEmpty(p.ProcessName))
+                    {
+                        running.Add(p.ProcessName);
+                    }
+                }
+            }
+            catch { }
+
+            using (var dlg = new AppRulesDialog(_config.AppRules, running))
+            {
+                if (dlg.ShowDialog(this) == DialogResult.OK)
+                {
+                    SaveConfig();
+                    RefreshWindowList();
+                    if (_config.AutoTile) TileWindowsNow(null, true);
+                    SyncVisualEffects(true);
+                    SetStatus(string.Format("Saved {0} app rule(s)", _config.AppRules.Count), true);
+                }
+            }
+        }
+
+        private AppRule FindAppRule(string procName)
+        {
+            if (_config.AppRules == null || string.IsNullOrEmpty(procName)) return null;
+            return _config.AppRules.FirstOrDefault(r => string.Equals(r.ProcessName, procName, StringComparison.OrdinalIgnoreCase));
+        }
+
+        private bool TryHandleDragSwap(bool leftMouseDown, List<WindowItem> current)
+        {
+            if (leftMouseDown && !_wasLeftDown)
+            {
+                _wasLeftDown = true;
+                IntPtr fg = Native.GetForegroundWindow();
+                var item = current.FirstOrDefault(w => w.Handle == fg);
+                if (item != null && !Native.IsZoomed(fg) && !Native.IsIconic(fg))
+                {
+                    _dragHwnd = fg;
+                    _dragStartRect = Native.GetVisualRect(fg);
+                }
+                else
+                {
+                    _dragHwnd = IntPtr.Zero;
+                    _dragStartRect = Rectangle.Empty;
+                }
+                return false;
+            }
+
+            if (!leftMouseDown && _wasLeftDown)
+            {
+                _wasLeftDown = false;
+                IntPtr dragged = _dragHwnd;
+                Rectangle start = _dragStartRect;
+                _dragHwnd = IntPtr.Zero;
+                _dragStartRect = Rectangle.Empty;
+
+                if (dragged == IntPtr.Zero || !Native.IsWindow(dragged) || Native.IsZoomed(dragged) || Native.IsIconic(dragged))
+                    return false;
+
+                Rectangle actual = Native.GetVisualRect(dragged);
+                if (start.IsEmpty || actual.IsEmpty) return false;
+
+                // Ignore edge resizes — only swap when the window was actually dragged/moved.
+                bool sizeUnchanged = Math.Abs(actual.Width - start.Width) <= 18 && Math.Abs(actual.Height - start.Height) <= 18;
+                int dist = Math.Abs(actual.X - start.X) + Math.Abs(actual.Y - start.Y);
+                if (!sizeUnchanged || dist < 40) return false;
+
+                Point dropPt = Cursor.Position;
+                IntPtr targetHwnd = IntPtr.Zero;
+                foreach (var kv in _lastTargets)
+                {
+                    if (kv.Key == dragged) continue;
+                    if (!current.Any(w => w.Handle == kv.Key)) continue;
+                    if (kv.Value.Contains(dropPt))
+                    {
+                        targetHwnd = kv.Key;
+                        break;
+                    }
+                }
+
+                if (targetHwnd != IntPtr.Zero)
+                {
+                    SyncWindowOrder(current);
+                    int idxA = _windowOrder.IndexOf(dragged);
+                    int idxB = _windowOrder.IndexOf(targetHwnd);
+                    if (idxA >= 0 && idxB >= 0)
+                    {
+                        IntPtr tmp = _windowOrder[idxA];
+                        _windowOrder[idxA] = _windowOrder[idxB];
+                        _windowOrder[idxB] = tmp;
+                        TileWindowsNow(null);
+                        ShowOsd("Swapped Windows", "Workspace " + _activeWorkspace);
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
         private void WatchTimer_Tick(object sender, EventArgs e)
         {
             if (!_config.AutoTile) return;
@@ -3025,16 +3527,34 @@ namespace RixorTillApp
             var current = GetManageableWindows()
                 .Where(w => !_floatingWindows.Contains(w.Handle))
                 .ToList();
+            bool leftMouseDown = (Control.MouseButtons & MouseButtons.Left) != 0;
+
+            if (TryHandleDragSwap(leftMouseDown, current)) return;
+
             var currentHandles = new HashSet<IntPtr>(current.Select(w => w.Handle));
             var newlyOpened = new HashSet<IntPtr>();
+            var routedAway = new List<IntPtr>();
             bool hasZoomedOrDrifted = false;
             long now = _clock.ElapsedMilliseconds;
-            bool leftMouseDown = (Control.MouseButtons & MouseButtons.Left) != 0;
 
             foreach (var w in current)
             {
                 if (!_knownWindows.Contains(w.Handle))
                 {
+                    var rule = FindAppRule(w.ProcessName);
+                    if (rule != null && string.Equals(rule.Action, "Workspace", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int targetWs = Math.Max(1, Math.Min(9, rule.Workspace));
+                        _windowWorkspaces[w.Handle] = targetWs;
+                        if (targetWs != _activeWorkspace)
+                        {
+                            Native.ShowWindow(w.Handle, Native.SW_HIDE);
+                            routedAway.Add(w.Handle);
+                            ShowOsd(w.ProcessName + " → WS " + targetWs, "Pinned by App Rule");
+                            continue;
+                        }
+                    }
+
                     newlyOpened.Add(w.Handle);
                     _enforceUntil[w.Handle] = now + 2200;
                     _enforceRetries[w.Handle] = 0;
@@ -3071,6 +3591,16 @@ namespace RixorTillApp
                         }
                     }
                 }
+            }
+
+            if (routedAway.Count > 0)
+            {
+                foreach (var h in routedAway)
+                {
+                    currentHandles.Remove(h);
+                    current.RemoveAll(w => w.Handle == h);
+                }
+                PersistHiddenWindows();
             }
 
             foreach (var stale in _enforceUntil.Keys.Where(k => !currentHandles.Contains(k)).ToList())
@@ -3545,6 +4075,10 @@ namespace RixorTillApp
                 if (SystemIgnoredProcesses.Contains(procName)) return true;
                 if (_config.ExcludedProcesses != null && _config.ExcludedProcesses.Contains(procName, StringComparer.OrdinalIgnoreCase))
                     return true;
+                var appRule = FindAppRule(procName);
+                if (appRule != null && (string.Equals(appRule.Action, "Ignore", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(appRule.Action, "Float", StringComparison.OrdinalIgnoreCase)))
+                    return true;
 
                 var titleSb = new StringBuilder(titleLen + 2);
                 Native.GetWindowText(hWnd, titleSb, titleSb.Capacity);
@@ -3631,6 +4165,12 @@ namespace RixorTillApp
                             cfg.UnfocusedOpacity = 96;
                             cfg.ConfigVersion = 5;
                         }
+                        if (cfg.ConfigVersion < 6)
+                        {
+                            if (cfg.AppRules == null) cfg.AppRules = new List<AppRule>();
+                            cfg.ConfigVersion = 6;
+                        }
+                        if (cfg.AppRules == null) cfg.AppRules = new List<AppRule>();
                         return cfg;
                     }
                 }
