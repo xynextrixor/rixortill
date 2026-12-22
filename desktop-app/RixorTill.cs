@@ -97,7 +97,7 @@ namespace RixorTillApp
 
     public class AppConfig
     {
-        public int ConfigVersion = 4;
+        public int ConfigVersion = 5;
         public string TilingMode = "master_stack";
         public double MasterRatio = 0.55;
         public int InnerGap = 10;
@@ -111,8 +111,8 @@ namespace RixorTillApp
         public bool FocusedBorderEnabled = true;
         public string ThemeColor = "Cyan";
         public string CornerStyle = "SmallRounded";
-        public bool DimUnfocused = true;
-        public int UnfocusedOpacity = 90;
+        public bool DimUnfocused = false;
+        public int UnfocusedOpacity = 96;
         public List<string> ExcludedProcesses = new List<string>();
     }
 
@@ -337,6 +337,7 @@ namespace RixorTillApp
         public const int GWL_STYLE = -16;
         public const int GWL_EXSTYLE = -20;
         public const int WS_THICKFRAME = 0x00040000;
+        public const int WS_MAXIMIZEBOX = 0x00010000;
         public const int WS_EX_TOOLWINDOW = 0x00000080;
         public const int WS_EX_TRANSPARENT = 0x00000020;
         public const int WS_EX_LAYERED = 0x00080000;
@@ -3005,11 +3006,13 @@ namespace RixorTillApp
             }
 
             Rectangle work = Screen.PrimaryScreen.WorkingArea;
+            int topBarHeight = DetectTopBarHeight(work);
+            int topStart = Math.Max(work.Y + _config.OuterGap, work.Y + topBarHeight + Math.Max(6, _config.OuterGap / 2));
             Rectangle area = new Rectangle(
                 work.X + _config.OuterGap,
-                work.Y + _config.OuterGap,
+                topStart,
                 Math.Max(200, work.Width - _config.OuterGap * 2),
-                Math.Max(150, work.Height - _config.OuterGap * 2)
+                Math.Max(150, work.Bottom - topStart - _config.OuterGap)
             );
 
             var mode = TilingEngine.ParseMode(_config.TilingMode);
@@ -3121,6 +3124,43 @@ namespace RixorTillApp
             _windowList.EndUpdate();
         }
 
+        private static readonly HashSet<string> SystemIgnoredProcesses = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "yasb", "zebar", "rainmeter", "SearchHost", "SearchApp",
+            "StartMenuExperienceHost", "ShellExperienceHost",
+            "ScreenClippingHost", "LockApp", "TextInputHost", "PowerToys.Peek.UI"
+        };
+
+        private int DetectTopBarHeight(Rectangle work)
+        {
+            int maxTopBar = 0;
+            uint selfPid = (uint)Process.GetCurrentProcess().Id;
+
+            Native.EnumWindows((hWnd, lParam) =>
+            {
+                if (!Native.IsWindowVisible(hWnd) || Native.IsCloaked(hWnd)) return true;
+                uint pid;
+                Native.GetWindowThreadProcessId(hWnd, out pid);
+                if (pid == selfPid) return true;
+
+                Rectangle r = Native.GetVisualRect(hWnd);
+                if (r.Width < (int)(work.Width * 0.65)) return true;
+                if (r.Height < 18 || r.Height > 72) return true;
+                if (r.Top > work.Top + 6 || r.Bottom <= work.Top) return true;
+
+                var clsSb = new StringBuilder(64);
+                Native.GetClassName(hWnd, clsSb, clsSb.Capacity);
+                string cls = clsSb.ToString();
+                if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd") return true;
+
+                int barBottom = r.Bottom - work.Top;
+                if (barBottom > maxTopBar) maxTopBar = barBottom;
+                return true;
+            }, IntPtr.Zero);
+
+            return maxTopBar;
+        }
+
         private List<WindowItem> GetManageableWindows()
         {
             var list = new List<WindowItem>();
@@ -3140,6 +3180,8 @@ namespace RixorTillApp
 
                 int style = Native.GetWindowLong(hWnd, Native.GWL_STYLE);
                 if ((style & Native.WS_THICKFRAME) == 0) return true;
+                // Skip non-maximizable dialogs, profile pickers, splash windows, and utility popups.
+                if ((style & Native.WS_MAXIMIZEBOX) == 0) return true;
 
                 int titleLen = Native.GetWindowTextLength(hWnd);
                 if (titleLen <= 0) return true;
@@ -3147,7 +3189,7 @@ namespace RixorTillApp
                 var clsSb = new StringBuilder(128);
                 Native.GetClassName(hWnd, clsSb, clsSb.Capacity);
                 string cls = clsSb.ToString();
-                if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" || cls == "Windows.UI.Core.CoreWindow")
+                if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" || cls == "Windows.UI.Core.CoreWindow" || cls == "#32770")
                     return true;
 
                 uint pid;
@@ -3156,21 +3198,26 @@ namespace RixorTillApp
                 if (hWnd == selfHandle && !_config.IncludeSelf) return true;
 
                 Rectangle rect = Native.GetVisualRect(hWnd);
-                if (rect.Width < 120 || rect.Height < 80) return true;
+                if (rect.Width < 160 || rect.Height < 100) return true;
                 if (!screenBounds.IntersectsWith(rect)) return true;
 
                 string procName = "app";
                 try { procName = Process.GetProcessById((int)pid).ProcessName; } catch { }
+                if (SystemIgnoredProcesses.Contains(procName)) return true;
                 if (_config.ExcludedProcesses != null && _config.ExcludedProcesses.Contains(procName, StringComparer.OrdinalIgnoreCase))
                     return true;
 
                 var titleSb = new StringBuilder(titleLen + 2);
                 Native.GetWindowText(hWnd, titleSb, titleSb.Capacity);
+                string title = titleSb.ToString();
+
+                // Auto-float browser profile pickers (Chrome, Brave, Edge) so they never overflow/overlap.
+                if (title.StartsWith("Who's using ", StringComparison.OrdinalIgnoreCase)) return true;
 
                 list.Add(new WindowItem
                 {
                     Handle = hWnd,
-                    Title = titleSb.ToString(),
+                    Title = title,
                     ProcessName = procName,
                     ClassName = cls,
                     OriginalRect = rect
@@ -3238,6 +3285,12 @@ namespace RixorTillApp
                             cfg.AnimationStaggerMs = 10;
                             cfg.AnimationStyle = "SmoothSpring";
                             cfg.ConfigVersion = 4;
+                        }
+                        if (cfg.ConfigVersion < 5)
+                        {
+                            cfg.DimUnfocused = false;
+                            cfg.UnfocusedOpacity = 96;
+                            cfg.ConfigVersion = 5;
                         }
                         return cfg;
                     }
