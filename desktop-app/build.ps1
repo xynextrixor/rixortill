@@ -10,7 +10,7 @@ $dist = Join-Path (Split-Path -Parent $root) "dist"
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
 
 $appSrc = Join-Path $root "RixorTill.cs"
-$appExe = Join-Path $dist "RixorTill.exe"
+$appExe = Join-Path $env:TEMP "RixorTill.exe"
 $setupSrc = Join-Path $root "RixorTillSetup.cs"
 $setupExe = Join-Path $dist "RixorTill-Setup.exe"
 $iconPath = Join-Path $root "rixortill.ico"
@@ -19,7 +19,7 @@ if (-not (Test-Path $iconPath)) {
     throw "Icon not found at $iconPath"
 }
 
-Write-Host "Compiling RixorTill.exe..."
+Write-Host "Compiling RixorTill payload..."
 & $csc /nologo /target:winexe /optimize+ `
     "/win32icon:$iconPath" `
     /out:$appExe `
@@ -31,10 +31,10 @@ Write-Host "Compiling RixorTill.exe..."
     $appSrc
 
 if ($LASTEXITCODE -ne 0) {
-    throw "Failed to compile RixorTill.exe (exit $LASTEXITCODE)"
+    throw "Failed to compile RixorTill payload (exit $LASTEXITCODE)"
 }
 
-Write-Host "Compiling RixorTill-Setup.exe (with embedded RixorTill.exe)..."
+Write-Host "Compiling RixorTill-Setup.exe..."
 & $csc /nologo /target:winexe /optimize+ `
     "/win32icon:$iconPath" `
     /out:$setupExe `
@@ -48,4 +48,5 @@ if ($LASTEXITCODE -ne 0) {
     throw "Failed to compile RixorTill-Setup.exe (exit $LASTEXITCODE)"
 }
 
-Get-Item $appExe, $setupExe | Select-Object Name, Length, FullName
+Remove-Item -Path $appExe -Force -ErrorAction SilentlyContinue
+Get-Item $setupExe | Select-Object Name, Length, FullName
