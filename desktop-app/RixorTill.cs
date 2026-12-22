@@ -97,14 +97,14 @@ namespace RixorTillApp
 
     public class AppConfig
     {
-        public int ConfigVersion = 3;
+        public int ConfigVersion = 4;
         public string TilingMode = "master_stack";
         public double MasterRatio = 0.55;
         public int InnerGap = 10;
         public int OuterGap = 12;
         public bool AnimateWindows = true;
-        public int AnimationDurationMs = 320;
-        public int AnimationStaggerMs = 24;
+        public int AnimationDurationMs = 190;
+        public int AnimationStaggerMs = 10;
         public string AnimationStyle = "SmoothSpring";
         public bool AutoTile = true;
         public bool IncludeSelf = false;
@@ -137,7 +137,9 @@ namespace RixorTillApp
         public IntPtr Handle;
         public Rectangle StartRect;
         public Rectangle TargetRect;
-        public long StartTick;
+        public Rectangle BorderDelta;
+        public Rectangle LastAppliedRect;
+        public double StartTickMs;
         public int DurationMs;
         public AnimationStyle Style;
         public bool IsNewWindow;
@@ -296,6 +298,25 @@ namespace RixorTillApp
         [DllImport("user32.dll")]
         public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
 
+        [DllImport("user32.dll")]
+        public static extern IntPtr BeginDeferWindowPos(int nNumWindows);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr DeferWindowPos(IntPtr hWinPosInfo, IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
+
+        [DllImport("user32.dll")]
+        public static extern bool EndDeferWindowPos(IntPtr hWinPosInfo);
+
+        [DllImport("winmm.dll")]
+        public static extern uint timeBeginPeriod(uint uPeriod);
+
+        [DllImport("winmm.dll")]
+        public static extern uint timeEndPeriod(uint uPeriod);
+
+        public const uint SWP_NOCOPYBITS = 0x0100;
+        public const uint SWP_NOOWNERZORDER = 0x0200;
+        public const uint SWP_DEFERERASE = 0x2000;
+
         public const uint WM_CLOSE = 0x0010;
         public const int WM_HOTKEY = 0x0312;
         public const uint MOD_ALT = 0x0001;
@@ -451,18 +472,24 @@ namespace RixorTillApp
             return Rectangle.Empty;
         }
 
+        public static Rectangle ComputeAdjustedFrame(Rectangle target, Rectangle delta)
+        {
+            return new Rectangle(
+                target.X - delta.X,
+                target.Y - delta.Y,
+                Math.Max(120, target.Width + delta.X + delta.Width),
+                Math.Max(80, target.Height + delta.Y + delta.Height)
+            );
+        }
+
         public static void SetVisualRect(IntPtr hWnd, Rectangle target)
         {
             if (IsZoomed(hWnd))
             {
                 EnsureUnmaximized(hWnd, target);
             }
-            Rectangle delta = GetBorderDelta(hWnd);
-            int x = target.X - delta.X;
-            int y = target.Y - delta.Y;
-            int w = Math.Max(120, target.Width + delta.X + delta.Width);
-            int h = Math.Max(80, target.Height + delta.Y + delta.Height);
-            SetWindowPos(hWnd, IntPtr.Zero, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            Rectangle adj = ComputeAdjustedFrame(target, GetBorderDelta(hWnd));
+            SetWindowPos(hWnd, IntPtr.Zero, adj.X, adj.Y, adj.Width, adj.Height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
         }
 
         public static bool IsCloaked(IntPtr hWnd)
@@ -785,8 +812,8 @@ namespace RixorTillApp
             {
                 case AnimationStyle.SmoothSpring:
                     if (t >= 1.0) return 1.0;
-                    // Smooth damped harmonic spring (Hyprland-inspired gentle settle).
-                    return 1.0 - Math.Exp(-6.8 * t) * Math.Cos(7.2 * t);
+                    // Fast, silky damped spring: snappy launch with minimal overshoot.
+                    return 1.0 - Math.Exp(-8.2 * t) * Math.Cos(5.8 * t);
                 case AnimationStyle.EaseOutCubic:
                     double inv = 1.0 - t;
                     return 1.0 - inv * inv * inv;
@@ -1298,6 +1325,7 @@ namespace RixorTillApp
         private System.Windows.Forms.Timer _animTimer;
         private System.Windows.Forms.Timer _effectsTimer;
         private System.Windows.Forms.Timer _ipcTimer;
+        private bool _highResTimerActive;
         private EventWaitHandle _showEvent;
         private bool _forceExit;
         private bool _startHidden;
@@ -1334,7 +1362,7 @@ namespace RixorTillApp
             _watchTimer.Tick += WatchTimer_Tick;
             _watchTimer.Start();
 
-            _animTimer = new System.Windows.Forms.Timer { Interval = 16 };
+            _animTimer = new System.Windows.Forms.Timer { Interval = 8 };
             _animTimer.Tick += AnimTimer_Tick;
             _animTimer.Start();
 
@@ -2518,6 +2546,7 @@ namespace RixorTillApp
                 return;
             }
             UnregisterGlobalHotkeys();
+            SetHighResTimer(false);
             ShowAllWorkspaceWindows();
             ResetAllVisualEffects();
             if (_effectsTimer != null) _effectsTimer.Stop();
@@ -2816,11 +2845,35 @@ namespace RixorTillApp
             }
         }
 
+        private void SetHighResTimer(bool enable)
+        {
+            if (enable == _highResTimerActive) return;
+            _highResTimerActive = enable;
+            try
+            {
+                if (enable) Native.timeBeginPeriod(1);
+                else Native.timeEndPeriod(1);
+            }
+            catch { }
+        }
+
         private void AnimTimer_Tick(object sender, EventArgs e)
         {
-            if (_animations.Count == 0) return;
+            if (_animations.Count == 0)
+            {
+                SetHighResTimer(false);
+                return;
+            }
 
-            long now = _clock.ElapsedMilliseconds;
+            double nowMs = _clock.Elapsed.TotalMilliseconds;
+            IntPtr fg = Native.GetForegroundWindow();
+            bool fgMoved = false;
+            Rectangle fgTarget = Rectangle.Empty;
+
+            // Collect intermediate moves to apply atomically in one composite frame.
+            var midMoves = new List<KeyValuePair<IntPtr, Rectangle>>(_animations.Count);
+            var finalMoves = new List<ActiveAnimation>();
+
             for (int i = _animations.Count - 1; i >= 0; i--)
             {
                 var anim = _animations[i];
@@ -2830,12 +2883,17 @@ namespace RixorTillApp
                     continue;
                 }
 
-                if (now < anim.StartTick) continue;
+                if (nowMs < anim.StartTickMs) continue;
 
-                double t = (double)(now - anim.StartTick) / Math.Max(40, anim.DurationMs);
+                double t = (nowMs - anim.StartTickMs) / Math.Max(40.0, anim.DurationMs);
                 if (t >= 1.0)
                 {
-                    Native.SetVisualRect(anim.Handle, anim.TargetRect);
+                    finalMoves.Add(anim);
+                    if (anim.Handle == fg)
+                    {
+                        fgMoved = true;
+                        fgTarget = anim.TargetRect;
+                    }
                     _animations.RemoveAt(i);
                 }
                 else
@@ -2845,8 +2903,66 @@ namespace RixorTillApp
                     int y = (int)Math.Round(anim.StartRect.Y + (anim.TargetRect.Y - anim.StartRect.Y) * eVal);
                     int w = (int)Math.Round(anim.StartRect.Width + (anim.TargetRect.Width - anim.StartRect.Width) * eVal);
                     int h = (int)Math.Round(anim.StartRect.Height + (anim.TargetRect.Height - anim.StartRect.Height) * eVal);
-                    Native.SetVisualRect(anim.Handle, new Rectangle(x, y, Math.Max(120, w), Math.Max(80, h)));
+                    var nextVisual = new Rectangle(x, y, Math.Max(120, w), Math.Max(80, h));
+
+                    if (nextVisual == anim.LastAppliedRect) continue;
+                    anim.LastAppliedRect = nextVisual;
+
+                    midMoves.Add(new KeyValuePair<IntPtr, Rectangle>(
+                        anim.Handle,
+                        Native.ComputeAdjustedFrame(nextVisual, anim.BorderDelta)
+                    ));
+                    if (anim.Handle == fg)
+                    {
+                        fgMoved = true;
+                        fgTarget = nextVisual;
+                    }
                 }
+            }
+
+            // Apply all mid-frame moves in a single atomic DeferWindowPos pass (NO SWP_FRAMECHANGED!).
+            if (midMoves.Count > 0)
+            {
+                const uint midFlags = Native.SWP_NOZORDER | Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER | Native.SWP_NOCOPYBITS | Native.SWP_DEFERERASE;
+                IntPtr hdwp = Native.BeginDeferWindowPos(midMoves.Count);
+                if (hdwp != IntPtr.Zero)
+                {
+                    foreach (var mv in midMoves)
+                    {
+                        if (hdwp == IntPtr.Zero) break;
+                        hdwp = Native.DeferWindowPos(hdwp, mv.Key, IntPtr.Zero, mv.Value.X, mv.Value.Y, mv.Value.Width, mv.Value.Height, midFlags);
+                    }
+                    if (hdwp != IntPtr.Zero) Native.EndDeferWindowPos(hdwp);
+                }
+                else
+                {
+                    foreach (var mv in midMoves)
+                    {
+                        Native.SetWindowPos(mv.Key, IntPtr.Zero, mv.Value.X, mv.Value.Y, mv.Value.Width, mv.Value.Height, midFlags);
+                    }
+                }
+            }
+
+            // Final settle frame applies exact target bounds with SWP_FRAMECHANGED once.
+            if (finalMoves.Count > 0)
+            {
+                const uint endFlags = Native.SWP_NOZORDER | Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER | Native.SWP_FRAMECHANGED;
+                foreach (var anim in finalMoves)
+                {
+                    Rectangle adj = Native.ComputeAdjustedFrame(anim.TargetRect, anim.BorderDelta);
+                    Native.SetWindowPos(anim.Handle, IntPtr.Zero, adj.X, adj.Y, adj.Width, adj.Height, endFlags);
+                }
+            }
+
+            // Keep the focused glow border locked onto the moving window without 50ms lag.
+            if (fgMoved && _config.FocusedBorderEnabled && _glowOverlay != null && !Native.IsZoomed(fg) && !Native.IsIconic(fg))
+            {
+                _glowOverlay.UpdateOverlay(fgTarget, ThemePalette.GetAccent(_config.ThemeColor), ParseCornerStyle(_config.CornerStyle));
+            }
+
+            if (_animations.Count == 0)
+            {
+                SetHighResTimer(false);
             }
         }
 
@@ -2924,17 +3040,22 @@ namespace RixorTillApp
 
                 if (_config.AnimateWindows)
                 {
+                    Rectangle borderDelta = Native.GetBorderDelta(w.Handle);
                     Rectangle start = isNew ? BuildNewWindowStartRect(target, style) : Native.GetVisualRect(w.Handle);
                     if (isNew)
                     {
-                        Native.SetVisualRect(w.Handle, start);
+                        Rectangle adjStart = Native.ComputeAdjustedFrame(start, borderDelta);
+                        Native.SetWindowPos(w.Handle, IntPtr.Zero, adjStart.X, adjStart.Y, adjStart.Width, adjStart.Height,
+                            Native.SWP_NOZORDER | Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER);
                     }
                     _animations.Add(new ActiveAnimation
                     {
                         Handle = w.Handle,
                         StartRect = start,
                         TargetRect = target,
-                        StartTick = now + (i * Math.Max(0, _config.AnimationStaggerMs)),
+                        BorderDelta = borderDelta,
+                        LastAppliedRect = start,
+                        StartTickMs = _clock.Elapsed.TotalMilliseconds + (i * Math.Max(0, _config.AnimationStaggerMs)),
                         DurationMs = _config.AnimationDurationMs,
                         Style = style,
                         IsNewWindow = isNew
@@ -2944,6 +3065,11 @@ namespace RixorTillApp
                 {
                     Native.SetVisualRect(w.Handle, target);
                 }
+            }
+
+            if (_animations.Count > 0)
+            {
+                SetHighResTimer(true);
             }
 
             SetStatus(string.Format("Tiled {0} window(s) — {1}", windows.Count, _config.TilingMode), true);
@@ -3105,6 +3231,13 @@ namespace RixorTillApp
                             cfg.AnimationDurationMs = 320;
                             cfg.AnimationStyle = "SmoothSpring";
                             cfg.ConfigVersion = 3;
+                        }
+                        if (cfg.ConfigVersion < 4)
+                        {
+                            cfg.AnimationDurationMs = 190;
+                            cfg.AnimationStaggerMs = 10;
+                            cfg.AnimationStyle = "SmoothSpring";
+                            cfg.ConfigVersion = 4;
                         }
                         return cfg;
                     }
