@@ -313,9 +313,11 @@ namespace RixorTillApp
         [DllImport("winmm.dll")]
         public static extern uint timeEndPeriod(uint uPeriod);
 
+        public const uint SWP_NOSIZE = 0x0001;
         public const uint SWP_NOCOPYBITS = 0x0100;
         public const uint SWP_NOOWNERZORDER = 0x0200;
         public const uint SWP_DEFERERASE = 0x2000;
+        public const uint GW_HWNDPREV = 3;
 
         public const uint WM_CLOSE = 0x0010;
         public const int WM_HOTKEY = 0x0312;
@@ -846,7 +848,7 @@ namespace RixorTillApp
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
-            TopMost = true;
+            TopMost = false;
             Enabled = false;
         }
 
@@ -864,6 +866,11 @@ namespace RixorTillApp
 
         public void UpdateOverlay(Rectangle targetRect, Color accent, CornerPreference corner)
         {
+            UpdateOverlay(targetRect, accent, corner, IntPtr.Zero);
+        }
+
+        public void UpdateOverlay(Rectangle targetRect, Color accent, CornerPreference corner, IntPtr targetHwnd)
+        {
             if (targetRect.Width < 20 || targetRect.Height < 20)
             {
                 HideOverlay();
@@ -871,22 +878,51 @@ namespace RixorTillApp
             }
 
             int radius = corner == CornerPreference.Sharp ? 1 : (corner == CornerPreference.Rounded ? 10 : 6);
-            if (Visible && targetRect == _lastRect && accent == _lastColor && radius == _lastRadius)
-            {
-                return;
-            }
-
-            _lastRect = targetRect;
-            _lastColor = accent;
-            _lastRadius = radius;
-
             int w = targetRect.Width + GlowPad * 2;
             int h = targetRect.Height + GlowPad * 2;
             int x = targetRect.X - GlowPad;
             int y = targetRect.Y - GlowPad;
 
+            if (Visible && targetRect == _lastRect && accent == _lastColor && radius == _lastRadius)
+            {
+                PositionAboveTarget(targetHwnd, x, y);
+                return;
+            }
+
+            bool sizeAndStyleSame = Visible && targetRect.Width == _lastRect.Width && targetRect.Height == _lastRect.Height
+                && accent == _lastColor && radius == _lastRadius;
+
+            _lastRect = targetRect;
+            _lastColor = accent;
+            _lastRadius = radius;
+
             if (!Visible) Show();
+
+            if (sizeAndStyleSame)
+            {
+                // Fast path: move existing layered bitmap without reallocating GDI resources.
+                PositionAboveTarget(targetHwnd, x, y);
+                return;
+            }
+
             RenderGlowBitmap(x, y, w, h, accent, radius);
+            PositionAboveTarget(targetHwnd, x, y);
+        }
+
+        private void PositionAboveTarget(IntPtr targetHwnd, int x, int y)
+        {
+            IntPtr insertAfter = IntPtr.Zero; // HWND_TOP fallback
+            if (targetHwnd != IntPtr.Zero && Native.IsWindow(targetHwnd))
+            {
+                IntPtr prev = Native.GetWindow(targetHwnd, Native.GW_HWNDPREV);
+                if (prev == Handle)
+                {
+                    Native.SetWindowPos(Handle, IntPtr.Zero, x, y, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER);
+                    return;
+                }
+                insertAfter = prev;
+            }
+            Native.SetWindowPos(Handle, insertAfter, x, y, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER);
         }
 
         public void HideOverlay()
@@ -1278,9 +1314,15 @@ namespace RixorTillApp
         private readonly string _configPath;
         private readonly List<ModeCard> _modeCards = new List<ModeCard>();
         private readonly Dictionary<IntPtr, Rectangle> _savedRects = new Dictionary<IntPtr, Rectangle>();
+        private readonly Dictionary<IntPtr, Native.WINDOWPLACEMENT> _savedPlacements = new Dictionary<IntPtr, Native.WINDOWPLACEMENT>();
         private readonly Dictionary<IntPtr, Rectangle> _lastTargets = new Dictionary<IntPtr, Rectangle>();
         private readonly Dictionary<IntPtr, long> _enforceUntil = new Dictionary<IntPtr, long>();
+        private readonly Dictionary<IntPtr, int> _enforceRetries = new Dictionary<IntPtr, int>();
         private readonly HashSet<IntPtr> _knownWindows = new HashSet<IntPtr>();
+        private readonly string _hiddenLogPath;
+        private int _failedHotkeys;
+        private Icon _appIcon;
+        private Bitmap _logoBitmap;
         private readonly List<ActiveAnimation> _animations = new List<ActiveAnimation>();
         private readonly Stopwatch _clock = Stopwatch.StartNew();
         private readonly JavaScriptSerializer _json = new JavaScriptSerializer();
@@ -1339,7 +1381,9 @@ namespace RixorTillApp
             _showEvent = showEvent;
             string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".rixortill");
             _configPath = Path.Combine(dir, "gui-config.json");
+            _hiddenLogPath = Path.Combine(dir, "hidden-windows.txt");
             _config = LoadConfig();
+            RecoverHiddenWindowsFromPreviousCrash();
 
             Text = "RixorTill — Multi-Mode Tiling Manager";
             Size = new Size(1060, 720);
@@ -1348,7 +1392,8 @@ namespace RixorTillApp
             BackColor = Color.FromArgb(12, 16, 23);
             ForeColor = Color.FromArgb(238, 242, 247);
             Font = new Font("Segoe UI", 9f);
-            Icon = CreateAppIcon();
+            _appIcon = CreateAppIcon();
+            Icon = _appIcon;
 
             _glowOverlay = new GlowBorderOverlay();
 
@@ -1455,13 +1500,21 @@ namespace RixorTillApp
                 {
                     _registeredHotkeys.Add(id);
                 }
+                else
+                {
+                    _failedHotkeys++;
+                }
             }
-            catch { }
+            catch
+            {
+                _failedHotkeys++;
+            }
         }
 
         private void RegisterGlobalHotkeys()
         {
             _registeredHotkeys.Clear();
+            _failedHotkeys = 0;
 
             uint alt = Native.MOD_ALT;
             uint altShift = Native.MOD_ALT | Native.MOD_SHIFT;
@@ -1529,6 +1582,11 @@ namespace RixorTillApp
                 Keys digit = (Keys)((int)Keys.D0 + ws);
                 RegisterKey(HK_WS_FOCUS_BASE + ws, alt, digit);
                 RegisterKey(HK_WS_MOVE_BASE + ws, altShift, digit);
+            }
+
+            if (_failedHotkeys > 0)
+            {
+                SetStatus(string.Format("Ready ({0} hotkey(s) in use by other apps)", _failedHotkeys), false);
             }
         }
 
@@ -1940,6 +1998,7 @@ namespace RixorTillApp
                     Native.ShowWindow(kv.Key, Native.SW_HIDE);
                 }
             }
+            PersistHiddenWindows();
 
             string wsMode;
             if (_workspaceModes.TryGetValue(_activeWorkspace, out wsMode))
@@ -1987,6 +2046,53 @@ namespace RixorTillApp
                     Native.ShowWindow(kv.Key, Native.SW_SHOWNOACTIVATE);
                 }
             }
+            ClearHiddenWindowsLog();
+        }
+
+        private void PersistHiddenWindows()
+        {
+            try
+            {
+                var hidden = _windowWorkspaces
+                    .Where(kv => kv.Value != _activeWorkspace && Native.IsWindow(kv.Key))
+                    .Select(kv => kv.Key.ToInt64().ToString())
+                    .ToArray();
+                string dir = Path.GetDirectoryName(_hiddenLogPath);
+                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                File.WriteAllLines(_hiddenLogPath, hidden);
+            }
+            catch { }
+        }
+
+        private void ClearHiddenWindowsLog()
+        {
+            try
+            {
+                if (File.Exists(_hiddenLogPath)) File.Delete(_hiddenLogPath);
+            }
+            catch { }
+        }
+
+        private void RecoverHiddenWindowsFromPreviousCrash()
+        {
+            try
+            {
+                if (!File.Exists(_hiddenLogPath)) return;
+                foreach (string line in File.ReadAllLines(_hiddenLogPath))
+                {
+                    long raw;
+                    if (long.TryParse(line.Trim(), out raw))
+                    {
+                        IntPtr hWnd = new IntPtr(raw);
+                        if (Native.IsWindow(hWnd))
+                        {
+                            Native.ShowWindow(hWnd, Native.SW_SHOWNOACTIVATE);
+                        }
+                    }
+                }
+                File.Delete(_hiddenLogPath);
+            }
+            catch { }
         }
 
         private void SyncWindowOrder(List<WindowItem> windows)
@@ -2055,9 +2161,10 @@ namespace RixorTillApp
             root.SetColumnSpan(header, 2);
             root.Controls.Add(header, 0, 0);
 
+            _logoBitmap = Icon.ToBitmap();
             var logoBox = new PictureBox
             {
-                Image = Icon.ToBitmap(),
+                Image = _logoBitmap,
                 SizeMode = PictureBoxSizeMode.Zoom,
                 Size = new Size(34, 34),
                 Location = new Point(12, 7),
@@ -2158,6 +2265,8 @@ namespace RixorTillApp
                 SaveConfig();
             };
 
+            _ratioBar.MouseUp += (s, e) => { if (_config.AutoTile) TileWindowsNow(null, true); };
+
             y = AddSliderRow(rightCard, y, "Inner Gap", 0, 32, 10, out _innerGapBar, out _innerGapVal);
             _innerGapBar.Scroll += (s, e) =>
             {
@@ -2167,6 +2276,7 @@ namespace RixorTillApp
                 _preview.TriggerLayout(false);
                 SaveConfig();
             };
+            _innerGapBar.MouseUp += (s, e) => { if (_config.AutoTile) TileWindowsNow(null, true); };
 
             y = AddSliderRow(rightCard, y, "Outer Gap", 0, 40, 12, out _outerGapBar, out _outerGapVal);
             _outerGapBar.Scroll += (s, e) =>
@@ -2177,6 +2287,7 @@ namespace RixorTillApp
                 _preview.TriggerLayout(false);
                 SaveConfig();
             };
+            _outerGapBar.MouseUp += (s, e) => { if (_config.AutoTile) TileWindowsNow(null, true); };
 
             // Animation controls
             _animateChk = new CheckBox
@@ -2557,6 +2668,8 @@ namespace RixorTillApp
                 _glowOverlay.HideOverlay();
                 _glowOverlay.Dispose();
             }
+            if (_logoBitmap != null) { _logoBitmap.Dispose(); _logoBitmap = null; }
+            if (_appIcon != null) { _appIcon.Dispose(); _appIcon = null; }
             _tray.Visible = false;
             _tray.Dispose();
             base.OnFormClosing(e);
@@ -2702,9 +2815,10 @@ namespace RixorTillApp
             foreach (var w in windows)
             {
                 bool isFocused = (w.Handle == fg);
+                bool isFloating = _floatingWindows.Contains(w.Handle);
                 if (force || fgChanged || !_styledWindows.Contains(w.Handle))
                 {
-                    if (_config.FocusedBorderEnabled)
+                    if (_config.FocusedBorderEnabled && !isFloating)
                     {
                         Native.ApplyBorderColor(w.Handle, isFocused ? (Color?)accent : ThemePalette.InactiveBorder);
                     }
@@ -2713,20 +2827,20 @@ namespace RixorTillApp
                         Native.ApplyBorderColor(w.Handle, null);
                     }
                     Native.ApplyCornerPreference(w.Handle, corner);
-                    Native.ApplyWindowOpacity(w.Handle, isFocused ? (byte)255 : dimAlpha);
+                    Native.ApplyWindowOpacity(w.Handle, (isFocused || isFloating) ? (byte)255 : dimAlpha);
                     _styledWindows.Add(w.Handle);
                 }
             }
 
-            // Update glowing border overlay around the focused manageable window.
-            if (_config.FocusedBorderEnabled && activeSet.Contains(fg) && !Native.IsIconic(fg) && !Native.IsZoomed(fg))
+            // Update glowing border overlay around the focused manageable non-floating window.
+            if (_config.FocusedBorderEnabled && activeSet.Contains(fg) && !_floatingWindows.Contains(fg) && !Native.IsIconic(fg) && !Native.IsZoomed(fg))
             {
                 Rectangle r = Native.GetVisualRect(fg);
                 var screen = Screen.FromHandle(fg).Bounds;
                 bool isTrueFullscreen = r.Width >= screen.Width && r.Height >= screen.Height;
                 if (!isTrueFullscreen && r.Width > 80 && r.Height > 60)
                 {
-                    _glowOverlay.UpdateOverlay(r, accent, corner);
+                    _glowOverlay.UpdateOverlay(r, accent, corner, fg);
                 }
                 else
                 {
@@ -2789,7 +2903,9 @@ namespace RixorTillApp
         {
             if (!_config.AutoTile) return;
 
-            var current = GetManageableWindows();
+            var current = GetManageableWindows()
+                .Where(w => !_floatingWindows.Contains(w.Handle))
+                .ToList();
             var currentHandles = new HashSet<IntPtr>(current.Select(w => w.Handle));
             var newlyOpened = new HashSet<IntPtr>();
             bool hasZoomedOrDrifted = false;
@@ -2802,16 +2918,24 @@ namespace RixorTillApp
                 {
                     newlyOpened.Add(w.Handle);
                     _enforceUntil[w.Handle] = now + 2200;
+                    _enforceRetries[w.Handle] = 0;
+                    if (!_windowWorkspaces.ContainsKey(w.Handle))
+                    {
+                        _windowWorkspaces[w.Handle] = _activeWorkspace;
+                    }
                 }
                 else if (!leftMouseDown && _animations.Count == 0)
                 {
                     long until;
-                    if (_enforceUntil.TryGetValue(w.Handle, out until) && now <= until)
+                    int retries = 0;
+                    _enforceRetries.TryGetValue(w.Handle, out retries);
+                    if (retries < 2 && _enforceUntil.TryGetValue(w.Handle, out until) && now <= until)
                     {
                         if (Native.IsZoomed(w.Handle))
                         {
                             // Only unmaximize windows that maximize themselves right after launch.
                             hasZoomedOrDrifted = true;
+                            _enforceRetries[w.Handle] = retries + 1;
                         }
                         else if (_lastTargets.ContainsKey(w.Handle))
                         {
@@ -2823,6 +2947,7 @@ namespace RixorTillApp
                                 Math.Abs(actual.Height - expected.Height) > 24)
                             {
                                 hasZoomedOrDrifted = true;
+                                _enforceRetries[w.Handle] = retries + 1;
                             }
                         }
                     }
@@ -2832,6 +2957,7 @@ namespace RixorTillApp
             foreach (var stale in _enforceUntil.Keys.Where(k => !currentHandles.Contains(k)).ToList())
             {
                 _enforceUntil.Remove(stale);
+                _enforceRetries.Remove(stale);
                 _lastTargets.Remove(stale);
             }
 
@@ -2841,7 +2967,7 @@ namespace RixorTillApp
 
             if ((countChanged || hasZoomedOrDrifted) && current.Count > 0)
             {
-                RefreshWindowList();
+                if (Visible) RefreshWindowList();
                 TileWindowsNow(newlyOpened.Count > 0 ? newlyOpened : null, true);
             }
         }
@@ -2958,7 +3084,7 @@ namespace RixorTillApp
             // Keep the focused glow border locked onto the moving window without 50ms lag.
             if (fgMoved && _config.FocusedBorderEnabled && _glowOverlay != null && !Native.IsZoomed(fg) && !Native.IsIconic(fg))
             {
-                _glowOverlay.UpdateOverlay(fgTarget, ThemePalette.GetAccent(_config.ThemeColor), ParseCornerStyle(_config.CornerStyle));
+                _glowOverlay.UpdateOverlay(fgTarget, ThemePalette.GetAccent(_config.ThemeColor), ParseCornerStyle(_config.CornerStyle), fg);
             }
 
             if (_animations.Count == 0)
@@ -2979,7 +3105,7 @@ namespace RixorTillApp
                 .ToList();
             SyncWindowOrder(windows);
             windows.Sort((a, b) => _windowOrder.IndexOf(a.Handle).CompareTo(_windowOrder.IndexOf(b.Handle)));
-            RefreshWindowList();
+            if (Visible) RefreshWindowList();
             long now = _clock.ElapsedMilliseconds;
 
             if (respectUserFullscreen)
@@ -3005,68 +3131,86 @@ namespace RixorTillApp
                 return;
             }
 
-            Rectangle work = Screen.PrimaryScreen.WorkingArea;
-            int topBarHeight = DetectTopBarHeight(work);
-            int topStart = Math.Max(work.Y + _config.OuterGap, work.Y + topBarHeight + Math.Max(6, _config.OuterGap / 2));
-            Rectangle area = new Rectangle(
-                work.X + _config.OuterGap,
-                topStart,
-                Math.Max(200, work.Width - _config.OuterGap * 2),
-                Math.Max(150, work.Bottom - topStart - _config.OuterGap)
-            );
-
             var mode = TilingEngine.ParseMode(_config.TilingMode);
-            var targets = TilingEngine.ComputeRects(mode, area, _config.InnerGap, _config.InnerGap, windows.Count, _config.MasterRatio);
             var style = ParseAnimStyle(_config.AnimationStyle);
-
             _animations.Clear();
             _lastTargets.Clear();
-            for (int i = 0; i < windows.Count; i++)
+
+            // Multi-monitor tiling: arrange each monitor's windows independently inside its own working area.
+            var byMonitor = windows.GroupBy(w => Screen.FromHandle(w.Handle).DeviceName);
+            int globalIndex = 0;
+
+            foreach (var group in byMonitor)
             {
-                var w = windows[i];
-                Rectangle target = targets[i];
-                _lastTargets[w.Handle] = target;
+                var groupWins = group.ToList();
+                Rectangle work = Screen.FromHandle(groupWins[0].Handle).WorkingArea;
+                int topBarHeight = DetectTopBarHeight(work);
+                int topStart = Math.Max(work.Y + _config.OuterGap, work.Y + topBarHeight + Math.Max(6, _config.OuterGap / 2));
+                Rectangle area = new Rectangle(
+                    work.X + _config.OuterGap,
+                    topStart,
+                    Math.Max(200, work.Width - _config.OuterGap * 2),
+                    Math.Max(150, work.Bottom - topStart - _config.OuterGap)
+                );
 
-                if (!_savedRects.ContainsKey(w.Handle))
+                var targets = TilingEngine.ComputeRects(mode, area, _config.InnerGap, _config.InnerGap, groupWins.Count, _config.MasterRatio);
+                for (int i = 0; i < groupWins.Count; i++)
                 {
-                    _savedRects[w.Handle] = w.OriginalRect;
-                }
+                    var w = groupWins[i];
+                    Rectangle target = targets[i];
+                    _lastTargets[w.Handle] = target;
 
-                bool isNew = newlyOpened != null && newlyOpened.Contains(w.Handle);
-                if (Native.IsZoomed(w.Handle))
-                {
-                    Rectangle initialHint = (_config.AnimateWindows && isNew)
-                        ? BuildNewWindowStartRect(target, style)
-                        : target;
-                    Native.EnsureUnmaximized(w.Handle, initialHint);
-                }
-
-                if (_config.AnimateWindows)
-                {
-                    Rectangle borderDelta = Native.GetBorderDelta(w.Handle);
-                    Rectangle start = isNew ? BuildNewWindowStartRect(target, style) : Native.GetVisualRect(w.Handle);
-                    if (isNew)
+                    if (!_savedRects.ContainsKey(w.Handle))
                     {
-                        Rectangle adjStart = Native.ComputeAdjustedFrame(start, borderDelta);
-                        Native.SetWindowPos(w.Handle, IntPtr.Zero, adjStart.X, adjStart.Y, adjStart.Width, adjStart.Height,
-                            Native.SWP_NOZORDER | Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER);
+                        _savedRects[w.Handle] = w.OriginalRect;
                     }
-                    _animations.Add(new ActiveAnimation
+                    if (!_savedPlacements.ContainsKey(w.Handle))
                     {
-                        Handle = w.Handle,
-                        StartRect = start,
-                        TargetRect = target,
-                        BorderDelta = borderDelta,
-                        LastAppliedRect = start,
-                        StartTickMs = _clock.Elapsed.TotalMilliseconds + (i * Math.Max(0, _config.AnimationStaggerMs)),
-                        DurationMs = _config.AnimationDurationMs,
-                        Style = style,
-                        IsNewWindow = isNew
-                    });
-                }
-                else
-                {
-                    Native.SetVisualRect(w.Handle, target);
+                        var wp = new Native.WINDOWPLACEMENT();
+                        wp.length = Marshal.SizeOf(typeof(Native.WINDOWPLACEMENT));
+                        if (Native.GetWindowPlacement(w.Handle, ref wp))
+                        {
+                            _savedPlacements[w.Handle] = wp;
+                        }
+                    }
+
+                    bool isNew = newlyOpened != null && newlyOpened.Contains(w.Handle);
+                    if (Native.IsZoomed(w.Handle))
+                    {
+                        Rectangle initialHint = (_config.AnimateWindows && isNew)
+                            ? BuildNewWindowStartRect(target, style)
+                            : target;
+                        Native.EnsureUnmaximized(w.Handle, initialHint);
+                    }
+
+                    if (_config.AnimateWindows)
+                    {
+                        Rectangle borderDelta = Native.GetBorderDelta(w.Handle);
+                        Rectangle start = isNew ? BuildNewWindowStartRect(target, style) : Native.GetVisualRect(w.Handle);
+                        if (isNew)
+                        {
+                            Rectangle adjStart = Native.ComputeAdjustedFrame(start, borderDelta);
+                            Native.SetWindowPos(w.Handle, IntPtr.Zero, adjStart.X, adjStart.Y, adjStart.Width, adjStart.Height,
+                                Native.SWP_NOZORDER | Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER);
+                        }
+                        _animations.Add(new ActiveAnimation
+                        {
+                            Handle = w.Handle,
+                            StartRect = start,
+                            TargetRect = target,
+                            BorderDelta = borderDelta,
+                            LastAppliedRect = start,
+                            StartTickMs = _clock.Elapsed.TotalMilliseconds + (globalIndex * Math.Max(0, _config.AnimationStaggerMs)),
+                            DurationMs = _config.AnimationDurationMs,
+                            Style = style,
+                            IsNewWindow = isNew
+                        });
+                    }
+                    else
+                    {
+                        Native.SetVisualRect(w.Handle, target);
+                    }
+                    globalIndex++;
                 }
             }
 
@@ -3099,18 +3243,28 @@ namespace RixorTillApp
         private void RestoreWindows()
         {
             _animations.Clear();
+            SetHighResTimer(false);
             ShowAllWorkspaceWindows();
             _floatingWindows.Clear();
             ResetAllVisualEffects();
             int restored = 0;
-            foreach (var kv in _savedRects.ToList())
+            var allHandles = _savedPlacements.Keys.Union(_savedRects.Keys).ToList();
+            foreach (var hWnd in allHandles)
             {
-                if (Native.IsWindow(kv.Key))
+                if (!Native.IsWindow(hWnd)) continue;
+                Native.WINDOWPLACEMENT wp;
+                if (_savedPlacements.TryGetValue(hWnd, out wp))
                 {
-                    Native.SetVisualRect(kv.Key, kv.Value);
+                    Native.SetWindowPlacement(hWnd, ref wp);
+                    restored++;
+                }
+                else if (_savedRects.ContainsKey(hWnd))
+                {
+                    Native.SetVisualRect(hWnd, _savedRects[hWnd]);
                     restored++;
                 }
             }
+            _savedPlacements.Clear();
             _savedRects.Clear();
             SetStatus(string.Format("Restored {0} window(s)", restored), true);
         }
@@ -3199,7 +3353,7 @@ namespace RixorTillApp
 
                 Rectangle rect = Native.GetVisualRect(hWnd);
                 if (rect.Width < 160 || rect.Height < 100) return true;
-                if (!screenBounds.IntersectsWith(rect)) return true;
+                if (!Screen.AllScreens.Any(s => s.Bounds.IntersectsWith(rect))) return true;
 
                 string procName = "app";
                 try { procName = Process.GetProcessById((int)pid).ProcessName; } catch { }
