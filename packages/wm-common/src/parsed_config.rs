@@ -5,7 +5,7 @@ use wm_platform::{
 };
 
 use crate::{
-  app_command::InvokeCommand, DEFAULT_MASTER_RATIO, TilingMode,
+  app_command::InvokeCommand, TilingMode, DEFAULT_MASTER_RATIO,
 };
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]

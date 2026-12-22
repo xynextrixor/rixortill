@@ -15,7 +15,15 @@ pub const DEFAULT_MASTER_RATIO: f32 = 0.55;
 
 /// Layout algorithm used to arrange tiling windows inside a workspace.
 #[derive(
-  Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, ValueEnum,
+  Clone,
+  Copy,
+  Debug,
+  Default,
+  Deserialize,
+  Eq,
+  PartialEq,
+  Serialize,
+  ValueEnum,
 )]
 #[serde(rename_all = "snake_case")]
 #[clap(rename_all = "snake_case")]
@@ -23,23 +31,30 @@ pub enum TilingMode {
   /// Manual binary/linear tree split layout.
   #[default]
   Split,
-  /// Large primary pane on the left with remaining windows stacked on the right.
+  /// Large primary pane on the left with remaining windows stacked on the
+  /// right.
   MasterStack,
-  /// Large primary pane on the right with remaining windows stacked on the left.
+  /// Large primary pane on the right with remaining windows stacked on
+  /// the left.
   MasterRight,
-  /// Large primary pane on top with remaining windows in a row along the bottom.
+  /// Large primary pane on top with remaining windows in a row along the
+  /// bottom.
   MasterTop,
-  /// Large primary pane on the bottom with remaining windows in a row along the top.
+  /// Large primary pane on the bottom with remaining windows in a row
+  /// along the top.
   MasterBottom,
-  /// Primary pane centered with secondary windows split across left and right stacks.
+  /// Primary pane centered with secondary windows split across left and
+  /// right stacks.
   CenteredMaster,
-  /// Primary pane on the left with all secondary windows stacked in a single deck on the right.
+  /// Primary pane on the left with all secondary windows stacked in a
+  /// single deck on the right.
   Deck,
   /// Three equal-width columns with windows distributed round-robin.
   ThreeColumn,
   /// Auto-balanced rows and columns grid.
   Grid,
-  /// Single visible window filling the workspace; focus cycling switches the top window.
+  /// Single visible window filling the workspace; focus cycling switches
+  /// the top window.
   Monocle,
   /// Equal-width side-by-side vertical columns.
   Columns,
@@ -47,7 +62,8 @@ pub enum TilingMode {
   Rows,
   /// Fibonacci-style alternating horizontal and vertical splits.
   Dwindle,
-  /// Binary space partitioning that splits the largest pane along its longer axis.
+  /// Binary space partitioning that splits the largest pane along its
+  /// longer axis.
   Bsp,
 }
 
@@ -143,7 +159,8 @@ impl FromStr for TilingMode {
   }
 }
 
-/// Clamps a master ratio to the supported `[MIN_MASTER_RATIO, MAX_MASTER_RATIO]` range.
+/// Clamps a master ratio to the supported `[MIN_MASTER_RATIO,
+/// MAX_MASTER_RATIO]` range.
 #[must_use]
 pub fn clamp_master_ratio(ratio: f32) -> f32 {
   if ratio.is_nan() {
@@ -174,7 +191,10 @@ mod tests {
       TilingMode::from_str("master-stack").unwrap(),
       TilingMode::MasterStack
     );
-    assert_eq!(TilingMode::from_str("bstack").unwrap(), TilingMode::MasterTop);
+    assert_eq!(
+      TilingMode::from_str("bstack").unwrap(),
+      TilingMode::MasterTop
+    );
     assert_eq!(
       TilingMode::from_str("3col").unwrap(),
       TilingMode::ThreeColumn

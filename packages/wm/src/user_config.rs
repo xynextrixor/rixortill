@@ -42,7 +42,9 @@ impl UserConfig {
       .join(".rixortill/config.yaml");
 
     let config_path = config_path
-      .or_else(|| env::var("RIXORTILL_CONFIG_PATH").ok().map(PathBuf::from))
+      .or_else(|| {
+        env::var("RIXORTILL_CONFIG_PATH").ok().map(PathBuf::from)
+      })
       .unwrap_or(default_config_path);
 
     let (config_value, config_str) = Self::read(&config_path)?;

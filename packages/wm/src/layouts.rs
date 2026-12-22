@@ -87,11 +87,13 @@ pub fn compute_layout_rects(
 /// Splits a 1D span into `count` integer segments separated by `gap`,
 /// distributing any remainder pixels to the leading segments so the final
 /// segment always aligns cleanly with the end of the span.
-#[allow(
-  clippy::cast_possible_truncation,
-  clippy::cast_possible_wrap
-)]
-fn divide_span(total: i32, gap: i32, index: usize, count: usize) -> (i32, i32) {
+#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+fn divide_span(
+  total: i32,
+  gap: i32,
+  index: usize,
+  count: usize,
+) -> (i32, i32) {
   let count_i32 = count.max(1) as i32;
   let total_gap = gap.saturating_mul(count_i32 - 1);
   let available = (total - total_gap).max(count_i32);
@@ -114,7 +116,12 @@ fn compute_columns(
   Rect::from_xy(area.x() + dx, area.y(), width, area.height())
 }
 
-fn compute_rows(area: &Rect, v_gap: i32, index: usize, count: usize) -> Rect {
+fn compute_rows(
+  area: &Rect,
+  v_gap: i32,
+  index: usize,
+  count: usize,
+) -> Rect {
   let (dy, height) = divide_span(area.height(), v_gap, index, count);
   Rect::from_xy(area.x(), area.y() + dy, area.width(), height)
 }
@@ -129,8 +136,7 @@ fn compute_master_stack(
   ratio: f32,
 ) -> Rect {
   let available_width = (area.width() - h_gap).max(2);
-  let master_width =
-    ((available_width as f32) * ratio).round() as i32;
+  let master_width = ((available_width as f32) * ratio).round() as i32;
   let master_width = master_width.clamp(1, available_width - 1);
   let stack_width = available_width - master_width;
 
@@ -174,7 +180,8 @@ fn compute_master_right(
     );
   }
 
-  let (dy, height) = divide_span(area.height(), v_gap, index - 1, count - 1);
+  let (dy, height) =
+    divide_span(area.height(), v_gap, index - 1, count - 1);
   Rect::from_xy(area.x(), area.y() + dy, stack_width, height)
 }
 
@@ -345,8 +352,7 @@ fn compute_centered_master(
   }
 
   let available_width = (area.width() - h_gap * 2).max(3);
-  let master_width =
-    ((available_width as f32) * ratio).round() as i32;
+  let master_width = ((available_width as f32) * ratio).round() as i32;
   let master_width = master_width.clamp(1, available_width - 2);
   let side_total = available_width - master_width;
   let left_width = side_total / 2;
@@ -357,8 +363,8 @@ fn compute_centered_master(
     return Rect::from_xy(master_x, area.y(), master_width, area.height());
   }
 
-  // Odd indices (1, 3, ...) populate the right stack; even indices (2, 4, ...)
-  // populate the left stack so window order radiates outward evenly.
+  // Odd indices (1, 3, ...) populate the right stack; even indices (2, 4,
+  // ...) populate the left stack so window order radiates outward evenly.
   let secondary = index - 1;
   let total_secondary = count - 1;
   let is_right = secondary % 2 == 0;
@@ -492,7 +498,8 @@ mod tests {
   #[test]
   fn columns_and_rows_tile_exact_bounds() {
     let a = area();
-    let cols = compute_layout_rects(TilingMode::Columns, &a, 10, 10, 3, 0.55);
+    let cols =
+      compute_layout_rects(TilingMode::Columns, &a, 10, 10, 3, 0.55);
     assert_eq!(cols.len(), 3);
     assert_eq!(cols[0].left, 0);
     assert_eq!(cols[2].right, 1000);
@@ -525,7 +532,8 @@ mod tests {
     let a = area();
     let rects =
       compute_layout_rects(TilingMode::CenteredMaster, &a, 10, 10, 4, 0.5);
-    // Master is in the middle; index 1 is right, index 2 is left, index 3 is right bottom.
+    // Master is in the middle; index 1 is right, index 2 is left, index 3
+    // is right bottom.
     assert!(rects[2].right < rects[0].left);
     assert!(rects[0].right < rects[1].left);
     assert_eq!(rects[2].left, 0);
@@ -537,7 +545,8 @@ mod tests {
   #[test]
   fn grid_expands_incomplete_last_row() {
     let a = area();
-    let rects = compute_layout_rects(TilingMode::Grid, &a, 10, 10, 3, 0.55);
+    let rects =
+      compute_layout_rects(TilingMode::Grid, &a, 10, 10, 3, 0.55);
     assert_eq!(rects[0].top, rects[1].top);
     assert_eq!(rects[0].left, 0);
     assert_eq!(rects[1].right, 1000);
@@ -599,7 +608,8 @@ mod tests {
   #[test]
   fn deck_stacks_all_secondary_windows_in_same_rect() {
     let a = area();
-    let rects = compute_layout_rects(TilingMode::Deck, &a, 10, 10, 4, 0.55);
+    let rects =
+      compute_layout_rects(TilingMode::Deck, &a, 10, 10, 4, 0.55);
     assert_eq!(rects[0].left, 0);
     assert_eq!(rects[1], rects[2]);
     assert_eq!(rects[2], rects[3]);

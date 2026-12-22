@@ -2,8 +2,8 @@ use wm_common::{clamp_master_ratio, TilingMode, WmEvent};
 
 use crate::{models::Workspace, wm_state::WmState};
 
-/// Sets the tiling layout mode for `workspace`, queues a redraw and z-order
-/// update, and emits `WmEvent::TilingModeChanged`.
+/// Sets the tiling layout mode for `workspace`, queues a redraw and
+/// z-order update, and emits `WmEvent::TilingModeChanged`.
 pub fn set_tiling_mode(
   workspace: &Workspace,
   tiling_mode: TilingMode,
@@ -25,8 +25,8 @@ pub fn set_tiling_mode(
   Ok(())
 }
 
-/// Cycles the tiling layout mode for `workspace` forward or backward through
-/// [`TilingMode::ALL`].
+/// Cycles the tiling layout mode for `workspace` forward or backward
+/// through [`TilingMode::ALL`].
 pub fn cycle_tiling_mode(
   workspace: &Workspace,
   reverse: bool,
