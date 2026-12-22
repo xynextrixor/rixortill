@@ -138,6 +138,10 @@ dwindle (Alt+Ctrl+D)       bsp (Alt+Ctrl+B)
 
 ## ⌨️ Keyboard Shortcuts
 
+<p align="center">
+  <img src="./resources/assets/cheatsheet.png" alt="RixorTill Commands & Shortcuts Cheatsheet" width="100%" />
+</p>
+
 ### Layout Switching *(direct, always active)*
 | Shortcut | Action |
 | --- | --- |
@@ -215,7 +219,7 @@ dwindle (Alt+Ctrl+D)       bsp (Alt+Ctrl+B)
 | **Glowing Focused Border** | Combines Windows 11 `DWMWA_BORDER_COLOR` with a click-through, per-pixel alpha `GlowBorderOverlay` (`UpdateLayeredWindow`). Auto-hides on maximized/fullscreen windows. |
 | **6 Accent Themes** | `Cyan`, `Lavender`, `Emerald`, `Amber`, `Rose`, `Sky` — styles both the desktop border glow and the RixorTill UI. |
 | **Corner Style** | Toggle `Default`, `Sharp`, `SmallRounded`, or `Rounded` via Windows 11 `DWMWA_WINDOW_CORNER_PREFERENCE`. |
-| **Unfocused Dimming** | Gently fades inactive windows (`60%–100%` opacity, default `90%`) while keeping the active window crisp at `100%`. |
+| **Unfocused Dimming** | Optional fade for inactive windows (`60%–100%` opacity; **off by default**, `96%` when enabled) while keeping the active window crisp at `100%`. |
 | **Fast 120Hz-Paced Animations** | Batched atomic `BeginDeferWindowPos` / `EndDeferWindowPos` frames, cached `BorderDelta`, `SWP_FRAMECHANGED` sent **only once** at settle, and `timeBeginPeriod(1)` enabled only while animating. |
 | **6 Animation Styles** | `SmoothSpring` *(default, 190 ms)*, `EaseOutCubic`, `SpringPop`, `ZoomFromCenter`, `SlideUp`, `LinearGlide` — plus configurable per-window **Stagger** (`0–60 ms`, default `10 ms`). |
 
