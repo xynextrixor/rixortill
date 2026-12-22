@@ -1,0 +1,3229 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+namespace RixorTillApp
+{
+    public enum TilingMode
+    {
+        Split,
+        MasterStack,
+        MasterRight,
+        MasterTop,
+        MasterBottom,
+        CenteredMaster,
+        Deck,
+        ThreeColumn,
+        Grid,
+        Monocle,
+        Columns,
+        Rows,
+        Dwindle,
+        Bsp
+    }
+
+    public enum AnimationStyle
+    {
+        SmoothSpring,
+        EaseOutCubic,
+        SpringPop,
+        ZoomFromCenter,
+        SlideUp,
+        LinearGlide
+    }
+
+    public enum CornerPreference
+    {
+        Default = 0,
+        Sharp = 1,
+        Rounded = 2,
+        SmallRounded = 3
+    }
+
+    public static class ThemePalette
+    {
+        public static readonly string[] Names = new[]
+        {
+            "Cyan", "Lavender", "Emerald", "Amber", "Rose", "Sky"
+        };
+
+        public static Color GetAccent(string name)
+        {
+            switch (name)
+            {
+                case "Lavender": return Color.FromArgb(167, 139, 250);
+                case "Emerald": return Color.FromArgb(52, 211, 153);
+                case "Amber": return Color.FromArgb(251, 191, 36);
+                case "Rose": return Color.FromArgb(251, 113, 133);
+                case "Sky": return Color.FromArgb(56, 189, 248);
+                default: return Color.FromArgb(34, 211, 238);
+            }
+        }
+
+        public static Color InactiveBorder = Color.FromArgb(46, 58, 77);
+    }
+
+    public class ModeInfo
+    {
+        public TilingMode Mode;
+        public string Id;
+        public string Title;
+        public string Description;
+        public string HotkeyLabel;
+        public Keys HotkeyKey;
+        public int HotkeyId;
+
+        public ModeInfo(TilingMode mode, string id, string title, string description, string hotkeyLabel, Keys hotkeyKey, int hotkeyId)
+        {
+            Mode = mode;
+            Id = id;
+            Title = title;
+            Description = description;
+            HotkeyLabel = hotkeyLabel;
+            HotkeyKey = hotkeyKey;
+            HotkeyId = hotkeyId;
+        }
+    }
+
+    public class AppConfig
+    {
+        public int ConfigVersion = 3;
+        public string TilingMode = "master_stack";
+        public double MasterRatio = 0.55;
+        public int InnerGap = 10;
+        public int OuterGap = 12;
+        public bool AnimateWindows = true;
+        public int AnimationDurationMs = 320;
+        public int AnimationStaggerMs = 24;
+        public string AnimationStyle = "SmoothSpring";
+        public bool AutoTile = true;
+        public bool IncludeSelf = false;
+        public bool FocusedBorderEnabled = true;
+        public string ThemeColor = "Cyan";
+        public string CornerStyle = "SmallRounded";
+        public bool DimUnfocused = true;
+        public int UnfocusedOpacity = 90;
+        public List<string> ExcludedProcesses = new List<string>();
+    }
+
+    public class WindowItem
+    {
+        public IntPtr Handle;
+        public string Title;
+        public string ProcessName;
+        public string ClassName;
+        public Rectangle OriginalRect;
+
+        public override string ToString()
+        {
+            string label = string.IsNullOrWhiteSpace(Title) ? ProcessName : Title;
+            if (label.Length > 52) label = label.Substring(0, 49) + "...";
+            return string.Format("{0}  [{1}]", label, ProcessName);
+        }
+    }
+
+    internal class ActiveAnimation
+    {
+        public IntPtr Handle;
+        public Rectangle StartRect;
+        public Rectangle TargetRect;
+        public long StartTick;
+        public int DurationMs;
+        public AnimationStyle Style;
+        public bool IsNewWindow;
+    }
+
+    internal static class Native
+    {
+        public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct POINT
+        {
+            public int X;
+            public int Y;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct WINDOWPLACEMENT
+        {
+            public int length;
+            public int flags;
+            public int showCmd;
+            public POINT ptMinPosition;
+            public POINT ptMaxPosition;
+            public RECT rcNormalPosition;
+        }
+
+        [DllImport("user32.dll")]
+        public static extern bool GetWindowPlacement(IntPtr hWnd, ref WINDOWPLACEMENT lpwndpl);
+
+        [DllImport("user32.dll")]
+        public static extern bool SetWindowPlacement(IntPtr hWnd, ref WINDOWPLACEMENT lpwndpl);
+
+        [DllImport("user32.dll")]
+        public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsIconic(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsZoomed(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll")]
+        public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+        [DllImport("user32.dll")]
+        public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+
+        [DllImport("user32.dll")]
+        public static extern int GetWindowTextLength(IntPtr hWnd);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+        [DllImport("user32.dll")]
+        public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+        [DllImport("user32.dll")]
+        public static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+
+        [DllImport("user32.dll")]
+        public static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint crKey, byte bAlpha, uint dwFlags);
+
+        [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
+        public static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst, ref POINT pptDst, ref SIZE psize, IntPtr hdcSrc, ref POINT pprSrc, int crKey, ref BLENDFUNCTION pblend, int dwFlags);
+
+        [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
+        public static extern IntPtr GetDC(IntPtr hWnd);
+
+        [DllImport("user32.dll", ExactSpelling = true)]
+        public static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+
+        [DllImport("gdi32.dll", ExactSpelling = true, SetLastError = true)]
+        public static extern IntPtr CreateCompatibleDC(IntPtr hDC);
+
+        [DllImport("gdi32.dll", ExactSpelling = true, SetLastError = true)]
+        public static extern bool DeleteDC(IntPtr hdc);
+
+        [DllImport("gdi32.dll", ExactSpelling = true)]
+        public static extern IntPtr SelectObject(IntPtr hDC, IntPtr hObject);
+
+        [DllImport("gdi32.dll", ExactSpelling = true, SetLastError = true)]
+        public static extern bool DeleteObject(IntPtr hObject);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct SIZE
+        {
+            public int cx;
+            public int cy;
+            public SIZE(int x, int y) { cx = x; cy = y; }
+        }
+
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        public struct BLENDFUNCTION
+        {
+            public byte BlendOp;
+            public byte BlendFlags;
+            public byte SourceConstantAlpha;
+            public byte AlphaFormat;
+        }
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmSetWindowAttribute(IntPtr hwnd, int dwAttribute, ref int pvAttribute, int cbAttribute);
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmSetWindowAttribute(IntPtr hwnd, int dwAttribute, ref uint pvAttribute, int cbAttribute);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+
+        [DllImport("user32.dll")]
+        public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetForegroundWindow();
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out RECT pvAttribute, int cbAttribute);
+
+        [DllImport("user32.dll")]
+        public static extern bool SetProcessDPIAware();
+
+        [DllImport("user32.dll")]
+        public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+        [DllImport("user32.dll")]
+        public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+        [DllImport("user32.dll")]
+        public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
+        public const uint WM_CLOSE = 0x0010;
+        public const int WM_HOTKEY = 0x0312;
+        public const uint MOD_ALT = 0x0001;
+        public const uint MOD_CONTROL = 0x0002;
+        public const uint MOD_SHIFT = 0x0004;
+        public const uint MOD_NOREPEAT = 0x4000;
+        public const int HOTKEY_CYCLE_MODE = 9001;
+        public const int HOTKEY_TILE_NOW = 9002;
+        public const int HOTKEY_TOGGLE_PAUSE = 9003;
+        public const int HOTKEY_SHOW_PANEL = 9004;
+        public const int HOTKEY_CYCLE_PREV = 9005;
+
+        public const int SW_HIDE = 0;
+        public const int SW_MAXIMIZE = 3;
+        public const int SW_SHOWNOACTIVATE = 4;
+        public const int SW_MINIMIZE = 6;
+
+        public const int GWL_STYLE = -16;
+        public const int GWL_EXSTYLE = -20;
+        public const int WS_THICKFRAME = 0x00040000;
+        public const int WS_EX_TOOLWINDOW = 0x00000080;
+        public const int WS_EX_TRANSPARENT = 0x00000020;
+        public const int WS_EX_LAYERED = 0x00080000;
+        public const int WS_EX_NOACTIVATE = 0x08000000;
+        public const uint LWA_ALPHA = 0x00000002;
+        public const byte AC_SRC_OVER = 0x00;
+        public const byte AC_SRC_ALPHA = 0x01;
+        public const int ULW_ALPHA = 0x02;
+        public const uint GW_OWNER = 4;
+        public const int SW_SHOWNORMAL = 1;
+        public const int SW_RESTORE = 9;
+        public const int DWMWA_CLOAKED = 14;
+        public const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
+        public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+        public const int DWMWA_BORDER_COLOR = 34;
+        public const uint DWMWA_COLOR_DEFAULT = 0xFFFFFFFF;
+        public const uint SWP_NOZORDER = 0x0004;
+        public const uint SWP_NOACTIVATE = 0x0010;
+        public const uint SWP_FRAMECHANGED = 0x0020;
+
+        public static void ApplyBorderColor(IntPtr hWnd, Color? color)
+        {
+            try
+            {
+                uint colorRef = color.HasValue
+                    ? (uint)(color.Value.R | (color.Value.G << 8) | (color.Value.B << 16))
+                    : DWMWA_COLOR_DEFAULT;
+                DwmSetWindowAttribute(hWnd, DWMWA_BORDER_COLOR, ref colorRef, Marshal.SizeOf(typeof(uint)));
+            }
+            catch { }
+        }
+
+        public static void ApplyCornerPreference(IntPtr hWnd, CornerPreference pref)
+        {
+            try
+            {
+                int val = (int)pref;
+                DwmSetWindowAttribute(hWnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref val, Marshal.SizeOf(typeof(int)));
+            }
+            catch { }
+        }
+
+        public static void ApplyWindowOpacity(IntPtr hWnd, byte alpha)
+        {
+            try
+            {
+                int ex = GetWindowLong(hWnd, GWL_EXSTYLE);
+                if (alpha >= 255)
+                {
+                    if ((ex & WS_EX_LAYERED) != 0)
+                    {
+                        SetLayeredWindowAttributes(hWnd, 0, 255, LWA_ALPHA);
+                        SetWindowLong(hWnd, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);
+                    }
+                }
+                else
+                {
+                    if ((ex & WS_EX_LAYERED) == 0)
+                    {
+                        SetWindowLong(hWnd, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+                    }
+                    SetLayeredWindowAttributes(hWnd, 0, alpha, LWA_ALPHA);
+                }
+            }
+            catch { }
+        }
+
+        public static void EnsureUnmaximized(IntPtr hWnd, Rectangle? targetHint)
+        {
+            if (!IsZoomed(hWnd)) return;
+
+            var wp = new WINDOWPLACEMENT();
+            wp.length = Marshal.SizeOf(typeof(WINDOWPLACEMENT));
+            if (GetWindowPlacement(hWnd, ref wp))
+            {
+                wp.showCmd = SW_SHOWNORMAL;
+                if (targetHint.HasValue)
+                {
+                    Rectangle t = targetHint.Value;
+                    wp.rcNormalPosition = new RECT
+                    {
+                        Left = t.Left,
+                        Top = t.Top,
+                        Right = t.Right,
+                        Bottom = t.Bottom
+                    };
+                }
+                SetWindowPlacement(hWnd, ref wp);
+            }
+            else
+            {
+                ShowWindow(hWnd, SW_RESTORE);
+            }
+        }
+
+        public static Rectangle GetVisualRect(IntPtr hWnd)
+        {
+            RECT r;
+            try
+            {
+                int hr = DwmGetWindowAttribute(hWnd, DWMWA_EXTENDED_FRAME_BOUNDS, out r, Marshal.SizeOf(typeof(RECT)));
+                if (hr == 0)
+                {
+                    return Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
+                }
+            }
+            catch { }
+            if (GetWindowRect(hWnd, out r))
+            {
+                return Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
+            }
+            return Rectangle.Empty;
+        }
+
+        public static Rectangle GetBorderDelta(IntPtr hWnd)
+        {
+            RECT winRect;
+            RECT frameRect;
+            if (!GetWindowRect(hWnd, out winRect)) return Rectangle.Empty;
+            try
+            {
+                int hr = DwmGetWindowAttribute(hWnd, DWMWA_EXTENDED_FRAME_BOUNDS, out frameRect, Marshal.SizeOf(typeof(RECT)));
+                if (hr == 0)
+                {
+                    int left = Math.Max(0, Math.Min(32, frameRect.Left - winRect.Left));
+                    int top = Math.Max(0, Math.Min(32, frameRect.Top - winRect.Top));
+                    int right = Math.Max(0, Math.Min(32, winRect.Right - frameRect.Right));
+                    int bottom = Math.Max(0, Math.Min(32, winRect.Bottom - frameRect.Bottom));
+                    return new Rectangle(left, top, right, bottom);
+                }
+            }
+            catch { }
+            return Rectangle.Empty;
+        }
+
+        public static void SetVisualRect(IntPtr hWnd, Rectangle target)
+        {
+            if (IsZoomed(hWnd))
+            {
+                EnsureUnmaximized(hWnd, target);
+            }
+            Rectangle delta = GetBorderDelta(hWnd);
+            int x = target.X - delta.X;
+            int y = target.Y - delta.Y;
+            int w = Math.Max(120, target.Width + delta.X + delta.Width);
+            int h = Math.Max(80, target.Height + delta.Y + delta.Height);
+            SetWindowPos(hWnd, IntPtr.Zero, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+
+        public static bool IsCloaked(IntPtr hWnd)
+        {
+            try
+            {
+                int cloaked = 0;
+                int hr = DwmGetWindowAttribute(hWnd, DWMWA_CLOAKED, out cloaked, Marshal.SizeOf(typeof(int)));
+                return hr == 0 && cloaked != 0;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
+
+    public static class TilingEngine
+    {
+        public static readonly List<ModeInfo> Modes = new List<ModeInfo>
+        {
+            new ModeInfo(TilingMode.MasterStack, "master_stack", "Master Stack", "Primary left, stack right", "Alt+Ctrl+1", Keys.D1, 9101),
+            new ModeInfo(TilingMode.MasterRight, "master_right", "Master Right", "Primary right, stack left", "Alt+Ctrl+2", Keys.D2, 9102),
+            new ModeInfo(TilingMode.MasterTop, "master_top", "Master Top", "Primary top, row bottom", "Alt+Ctrl+3", Keys.D3, 9103),
+            new ModeInfo(TilingMode.MasterBottom, "master_bottom", "Master Bottom", "Row top, primary bottom", "Alt+Ctrl+4", Keys.D4, 9104),
+            new ModeInfo(TilingMode.CenteredMaster, "centered_master", "Centered Master", "Center focus, side stacks", "Alt+Ctrl+5", Keys.D5, 9105),
+            new ModeInfo(TilingMode.Deck, "deck", "Deck", "Primary left, stacked deck", "Alt+Ctrl+6", Keys.D6, 9106),
+            new ModeInfo(TilingMode.ThreeColumn, "three_column", "Three Column", "3 balanced columns", "Alt+Ctrl+7", Keys.D7, 9107),
+            new ModeInfo(TilingMode.Grid, "grid", "Grid", "Auto-balanced rows & cols", "Alt+Ctrl+8", Keys.D8, 9108),
+            new ModeInfo(TilingMode.Monocle, "monocle", "Monocle", "Full workspace single view", "Alt+Ctrl+9", Keys.D9, 9109),
+            new ModeInfo(TilingMode.Columns, "columns", "Columns", "Equal vertical columns", "Alt+Ctrl+0", Keys.D0, 9110),
+            new ModeInfo(TilingMode.Rows, "rows", "Rows", "Equal horizontal rows", "Alt+Ctrl+R", Keys.R, 9111),
+            new ModeInfo(TilingMode.Dwindle, "dwindle", "Dwindle", "Spiral alternating splits", "Alt+Ctrl+D", Keys.D, 9112),
+            new ModeInfo(TilingMode.Bsp, "bsp", "BSP", "Splits largest pane", "Alt+Ctrl+B", Keys.B, 9113),
+            new ModeInfo(TilingMode.Split, "split", "Split", "Classic side-by-side", "Alt+Ctrl+S", Keys.S, 9114)
+        };
+
+        public static TilingMode ParseMode(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return TilingMode.MasterStack;
+            string norm = id.Trim().ToLowerInvariant();
+            foreach (var info in Modes)
+            {
+                if (info.Id == norm) return info.Mode;
+            }
+            return TilingMode.MasterStack;
+        }
+
+        public static string GetModeId(TilingMode mode)
+        {
+            foreach (var info in Modes)
+            {
+                if (info.Mode == mode) return info.Id;
+            }
+            return "master_stack";
+        }
+
+        public static List<Rectangle> ComputeRects(TilingMode mode, Rectangle area, int hGap, int vGap, int count, double masterRatio)
+        {
+            var result = new List<Rectangle>(Math.Max(0, count));
+            if (count <= 0) return result;
+            if (count == 1)
+            {
+                result.Add(area);
+                return result;
+            }
+
+            double ratio = Math.Max(0.2, Math.Min(0.85, masterRatio));
+            hGap = Math.Max(0, hGap);
+            vGap = Math.Max(0, vGap);
+
+            if (mode == TilingMode.Bsp)
+            {
+                return ComputeBsp(area, hGap, vGap, count);
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                result.Add(ComputeRect(mode, area, hGap, vGap, i, count, ratio));
+            }
+            return result;
+        }
+
+        private static Rectangle ComputeRect(TilingMode mode, Rectangle area, int hGap, int vGap, int index, int count, double ratio)
+        {
+            switch (mode)
+            {
+                case TilingMode.Monocle:
+                    return area;
+                case TilingMode.Split:
+                case TilingMode.Columns:
+                    return ComputeColumns(area, hGap, index, count);
+                case TilingMode.Rows:
+                    return ComputeRows(area, vGap, index, count);
+                case TilingMode.MasterStack:
+                    return ComputeMasterStack(area, hGap, vGap, index, count, ratio);
+                case TilingMode.MasterRight:
+                    return ComputeMasterRight(area, hGap, vGap, index, count, ratio);
+                case TilingMode.MasterTop:
+                    return ComputeMasterTop(area, hGap, vGap, index, count, ratio);
+                case TilingMode.MasterBottom:
+                    return ComputeMasterBottom(area, hGap, vGap, index, count, ratio);
+                case TilingMode.CenteredMaster:
+                    return ComputeCenteredMaster(area, hGap, vGap, index, count, ratio);
+                case TilingMode.Deck:
+                    return ComputeDeck(area, hGap, index, count, ratio);
+                case TilingMode.ThreeColumn:
+                    return ComputeThreeColumn(area, hGap, vGap, index, count);
+                case TilingMode.Grid:
+                    return ComputeGrid(area, hGap, vGap, index, count);
+                case TilingMode.Dwindle:
+                    return ComputeDwindle(area, hGap, vGap, index, count);
+                default:
+                    return ComputeMasterStack(area, hGap, vGap, index, count, ratio);
+            }
+        }
+
+        private static void DivideSpan(int total, int gap, int index, int count, out int offset, out int size)
+        {
+            int c = Math.Max(1, count);
+            int avail = Math.Max(c, total - gap * (c - 1));
+            int b = avail / c;
+            int rem = avail % c;
+            offset = index * (b + gap) + Math.Min(index, rem);
+            size = b + (index < rem ? 1 : 0);
+        }
+
+        private static Rectangle ComputeColumns(Rectangle area, int hGap, int index, int count)
+        {
+            int dx, w;
+            DivideSpan(area.Width, hGap, index, count, out dx, out w);
+            return new Rectangle(area.X + dx, area.Y, w, area.Height);
+        }
+
+        private static Rectangle ComputeRows(Rectangle area, int vGap, int index, int count)
+        {
+            int dy, h;
+            DivideSpan(area.Height, vGap, index, count, out dy, out h);
+            return new Rectangle(area.X, area.Y + dy, area.Width, h);
+        }
+
+        private static Rectangle ComputeMasterStack(Rectangle area, int hGap, int vGap, int index, int count, double ratio)
+        {
+            int avail = Math.Max(2, area.Width - hGap);
+            int mw = Math.Max(1, Math.Min(avail - 1, (int)Math.Round(avail * ratio)));
+            int sw = avail - mw;
+            if (index == 0) return new Rectangle(area.X, area.Y, mw, area.Height);
+            int dy, h;
+            DivideSpan(area.Height, vGap, index - 1, count - 1, out dy, out h);
+            return new Rectangle(area.X + mw + hGap, area.Y + dy, sw, h);
+        }
+
+        private static Rectangle ComputeMasterRight(Rectangle area, int hGap, int vGap, int index, int count, double ratio)
+        {
+            int avail = Math.Max(2, area.Width - hGap);
+            int mw = Math.Max(1, Math.Min(avail - 1, (int)Math.Round(avail * ratio)));
+            int sw = avail - mw;
+            if (index == 0) return new Rectangle(area.X + sw + hGap, area.Y, mw, area.Height);
+            int dy, h;
+            DivideSpan(area.Height, vGap, index - 1, count - 1, out dy, out h);
+            return new Rectangle(area.X, area.Y + dy, sw, h);
+        }
+
+        private static Rectangle ComputeMasterTop(Rectangle area, int hGap, int vGap, int index, int count, double ratio)
+        {
+            int avail = Math.Max(2, area.Height - vGap);
+            int mh = Math.Max(1, Math.Min(avail - 1, (int)Math.Round(avail * ratio)));
+            int rh = avail - mh;
+            if (index == 0) return new Rectangle(area.X, area.Y, area.Width, mh);
+            int dx, w;
+            DivideSpan(area.Width, hGap, index - 1, count - 1, out dx, out w);
+            return new Rectangle(area.X + dx, area.Y + mh + vGap, w, rh);
+        }
+
+        private static Rectangle ComputeMasterBottom(Rectangle area, int hGap, int vGap, int index, int count, double ratio)
+        {
+            int avail = Math.Max(2, area.Height - vGap);
+            int mh = Math.Max(1, Math.Min(avail - 1, (int)Math.Round(avail * ratio)));
+            int rh = avail - mh;
+            if (index == 0) return new Rectangle(area.X, area.Y + rh + vGap, area.Width, mh);
+            int dx, w;
+            DivideSpan(area.Width, hGap, index - 1, count - 1, out dx, out w);
+            return new Rectangle(area.X + dx, area.Y, w, rh);
+        }
+
+        private static Rectangle ComputeCenteredMaster(Rectangle area, int hGap, int vGap, int index, int count, double ratio)
+        {
+            if (count == 2) return ComputeMasterStack(area, hGap, vGap, index, count, ratio);
+            int avail = Math.Max(3, area.Width - hGap * 2);
+            int mw = Math.Max(1, Math.Min(avail - 2, (int)Math.Round(avail * ratio)));
+            int side = avail - mw;
+            int lw = side / 2;
+            int rw = side - lw;
+            int mx = area.X + lw + hGap;
+            if (index == 0) return new Rectangle(mx, area.Y, mw, area.Height);
+
+            int sec = index - 1;
+            int totalSec = count - 1;
+            bool isRight = (sec % 2) == 0;
+            int sIdx = sec / 2;
+            if (isRight)
+            {
+                int rCount = (totalSec + 1) / 2;
+                int dy, h;
+                DivideSpan(area.Height, vGap, sIdx, rCount, out dy, out h);
+                return new Rectangle(mx + mw + hGap, area.Y + dy, rw, h);
+            }
+            else
+            {
+                int lCount = totalSec / 2;
+                int dy, h;
+                DivideSpan(area.Height, vGap, sIdx, lCount, out dy, out h);
+                return new Rectangle(area.X, area.Y + dy, lw, h);
+            }
+        }
+
+        private static Rectangle ComputeDeck(Rectangle area, int hGap, int index, int count, double ratio)
+        {
+            int avail = Math.Max(2, area.Width - hGap);
+            int mw = Math.Max(1, Math.Min(avail - 1, (int)Math.Round(avail * ratio)));
+            int dw = avail - mw;
+            if (index == 0) return new Rectangle(area.X, area.Y, mw, area.Height);
+            return new Rectangle(area.X + mw + hGap, area.Y, dw, area.Height);
+        }
+
+        private static Rectangle ComputeThreeColumn(Rectangle area, int hGap, int vGap, int index, int count)
+        {
+            int cols = Math.Min(3, count);
+            int col = index % cols;
+            int row = index / cols;
+            int rowsInCol = (count + cols - 1 - col) / cols;
+            int dx, w, dy, h;
+            DivideSpan(area.Width, hGap, col, cols, out dx, out w);
+            DivideSpan(area.Height, vGap, row, rowsInCol, out dy, out h);
+            return new Rectangle(area.X + dx, area.Y + dy, w, h);
+        }
+
+        private static Rectangle ComputeGrid(Rectangle area, int hGap, int vGap, int index, int count)
+        {
+            int cols = (int)Math.Ceiling(Math.Sqrt(count));
+            int rows = (count + cols - 1) / cols;
+            int row = index / cols;
+            int col = index % cols;
+            int itemsInRow = (row == rows - 1) ? (count - row * cols) : cols;
+            int dx, w, dy, h;
+            DivideSpan(area.Width, hGap, col, itemsInRow, out dx, out w);
+            DivideSpan(area.Height, vGap, row, rows, out dy, out h);
+            return new Rectangle(area.X + dx, area.Y + dy, w, h);
+        }
+
+        private static Rectangle ComputeDwindle(Rectangle area, int hGap, int vGap, int index, int count)
+        {
+            Rectangle rem = area;
+            for (int step = 0; step <= index; step++)
+            {
+                if (step == count - 1) return rem;
+                if ((step % 2) == 0)
+                {
+                    int avail = Math.Max(2, rem.Width - hGap);
+                    int fw = avail / 2;
+                    int sw = avail - fw;
+                    if (step == index) return new Rectangle(rem.X, rem.Y, fw, rem.Height);
+                    rem = new Rectangle(rem.X + fw + hGap, rem.Y, sw, rem.Height);
+                }
+                else
+                {
+                    int avail = Math.Max(2, rem.Height - vGap);
+                    int fh = avail / 2;
+                    int sh = avail - fh;
+                    if (step == index) return new Rectangle(rem.X, rem.Y, rem.Width, fh);
+                    rem = new Rectangle(rem.X, rem.Y + fh + vGap, rem.Width, sh);
+                }
+            }
+            return rem;
+        }
+
+        private static List<Rectangle> ComputeBsp(Rectangle area, int hGap, int vGap, int count)
+        {
+            var panes = new List<Rectangle>(count) { area };
+            while (panes.Count < count)
+            {
+                int best = 0;
+                long bestArea = -1;
+                for (int i = 0; i < panes.Count; i++)
+                {
+                    long a = (long)Math.Max(0, panes[i].Width) * Math.Max(0, panes[i].Height);
+                    if (a > bestArea)
+                    {
+                        bestArea = a;
+                        best = i;
+                    }
+                }
+
+                Rectangle p = panes[best];
+                panes.RemoveAt(best);
+                if (p.Width >= p.Height)
+                {
+                    int avail = Math.Max(2, p.Width - hGap);
+                    int fw = avail / 2;
+                    int sw = avail - fw;
+                    panes.Insert(best, new Rectangle(p.X + fw + hGap, p.Y, sw, p.Height));
+                    panes.Insert(best, new Rectangle(p.X, p.Y, fw, p.Height));
+                }
+                else
+                {
+                    int avail = Math.Max(2, p.Height - vGap);
+                    int fh = avail / 2;
+                    int sh = avail - fh;
+                    panes.Insert(best, new Rectangle(p.X, p.Y + fh + vGap, p.Width, sh));
+                    panes.Insert(best, new Rectangle(p.X, p.Y, p.Width, fh));
+                }
+            }
+            return panes;
+        }
+
+        public static double Ease(AnimationStyle style, double t)
+        {
+            t = Math.Max(0.0, Math.Min(1.0, t));
+            switch (style)
+            {
+                case AnimationStyle.SmoothSpring:
+                    if (t >= 1.0) return 1.0;
+                    // Smooth damped harmonic spring (Hyprland-inspired gentle settle).
+                    return 1.0 - Math.Exp(-6.8 * t) * Math.Cos(7.2 * t);
+                case AnimationStyle.EaseOutCubic:
+                    double inv = 1.0 - t;
+                    return 1.0 - inv * inv * inv;
+                case AnimationStyle.SpringPop:
+                    const double c1 = 1.55;
+                    const double c3 = c1 + 1.0;
+                    double u = t - 1.0;
+                    return 1.0 + c3 * u * u * u + c1 * u * u;
+                case AnimationStyle.ZoomFromCenter:
+                    double z = 1.0 - t;
+                    return 1.0 - z * z * z * z;
+                case AnimationStyle.SlideUp:
+                    return 1.0 - Math.Pow(1.0 - t, 3);
+                default:
+                    return t;
+            }
+        }
+    }
+
+    public class GlowBorderOverlay : Form
+    {
+        private Rectangle _lastRect;
+        private Color _lastColor;
+        private int _lastRadius = -1;
+        private const int GlowPad = 8;
+
+        public GlowBorderOverlay()
+        {
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            TopMost = true;
+            Enabled = false;
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ExStyle |= Native.WS_EX_LAYERED | Native.WS_EX_TRANSPARENT | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE;
+                return cp;
+            }
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        public void UpdateOverlay(Rectangle targetRect, Color accent, CornerPreference corner)
+        {
+            if (targetRect.Width < 20 || targetRect.Height < 20)
+            {
+                HideOverlay();
+                return;
+            }
+
+            int radius = corner == CornerPreference.Sharp ? 1 : (corner == CornerPreference.Rounded ? 10 : 6);
+            if (Visible && targetRect == _lastRect && accent == _lastColor && radius == _lastRadius)
+            {
+                return;
+            }
+
+            _lastRect = targetRect;
+            _lastColor = accent;
+            _lastRadius = radius;
+
+            int w = targetRect.Width + GlowPad * 2;
+            int h = targetRect.Height + GlowPad * 2;
+            int x = targetRect.X - GlowPad;
+            int y = targetRect.Y - GlowPad;
+
+            if (!Visible) Show();
+            RenderGlowBitmap(x, y, w, h, accent, radius);
+        }
+
+        public void HideOverlay()
+        {
+            if (Visible) Hide();
+            _lastRect = Rectangle.Empty;
+        }
+
+        private void RenderGlowBitmap(int x, int y, int w, int h, Color accent, int radius)
+        {
+            using (var bmp = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            {
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.Clear(Color.Transparent);
+
+                    // Soft outer glow rings
+                    int[] alphas = new[] { 22, 46, 85 };
+                    float[] widths = new[] { 7f, 4.5f, 2.6f };
+                    for (int i = 0; i < alphas.Length; i++)
+                    {
+                        var r = new Rectangle(GlowPad - 1, GlowPad - 1, w - GlowPad * 2 + 1, h - GlowPad * 2 + 1);
+                        using (var p = ModeCard.RoundRect(r, radius + 1))
+                        using (var pen = new Pen(Color.FromArgb(alphas[i], accent.R, accent.G, accent.B), widths[i]))
+                        {
+                            pen.LineJoin = LineJoin.Round;
+                            g.DrawPath(pen, p);
+                        }
+                    }
+
+                    // Crisp inner accent border
+                    var inner = new Rectangle(GlowPad, GlowPad, w - GlowPad * 2 - 1, h - GlowPad * 2 - 1);
+                    using (var p = ModeCard.RoundRect(inner, radius))
+                    using (var pen = new Pen(Color.FromArgb(240, accent.R, accent.G, accent.B), 2f))
+                    {
+                        pen.LineJoin = LineJoin.Round;
+                        g.DrawPath(pen, p);
+                    }
+                }
+
+                IntPtr screenDc = Native.GetDC(IntPtr.Zero);
+                IntPtr memDc = Native.CreateCompatibleDC(screenDc);
+                IntPtr hBitmap = IntPtr.Zero;
+                IntPtr oldBitmap = IntPtr.Zero;
+                try
+                {
+                    hBitmap = bmp.GetHbitmap(Color.FromArgb(0));
+                    oldBitmap = Native.SelectObject(memDc, hBitmap);
+                    var size = new Native.SIZE(w, h);
+                    var pointSrc = new Native.POINT { X = 0, Y = 0 };
+                    var topPos = new Native.POINT { X = x, Y = y };
+                    var blend = new Native.BLENDFUNCTION
+                    {
+                        BlendOp = Native.AC_SRC_OVER,
+                        BlendFlags = 0,
+                        SourceConstantAlpha = 255,
+                        AlphaFormat = Native.AC_SRC_ALPHA
+                    };
+                    Native.UpdateLayeredWindow(Handle, screenDc, ref topPos, ref size, memDc, ref pointSrc, 0, ref blend, Native.ULW_ALPHA);
+                }
+                finally
+                {
+                    Native.ReleaseDC(IntPtr.Zero, screenDc);
+                    if (hBitmap != IntPtr.Zero)
+                    {
+                        Native.SelectObject(memDc, oldBitmap);
+                        Native.DeleteObject(hBitmap);
+                    }
+                    Native.DeleteDC(memDc);
+                }
+            }
+        }
+    }
+
+    public class ModeCard : Control
+    {
+        public ModeInfo Info { get; private set; }
+        public bool Selected { get; set; }
+        public double MasterRatio { get; set; }
+        public Color AccentColor { get; set; }
+        private bool _hover;
+
+        public ModeCard(ModeInfo info)
+        {
+            Info = info;
+            MasterRatio = 0.55;
+            AccentColor = Color.FromArgb(34, 211, 238);
+            Size = new Size(152, 114);
+            Margin = new Padding(5);
+            Cursor = Cursors.Hand;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            var bounds = new Rectangle(0, 0, Width - 1, Height - 1);
+
+            Color selectedBg = Color.FromArgb(Math.Min(255, 16 + AccentColor.R / 10), Math.Min(255, 22 + AccentColor.G / 10), Math.Min(255, 32 + AccentColor.B / 10));
+            Color bg = Selected ? selectedBg : (_hover ? Color.FromArgb(28, 37, 52) : Color.FromArgb(21, 28, 39));
+            Color border = Selected ? AccentColor : (_hover ? Color.FromArgb(71, 85, 105) : Color.FromArgb(38, 49, 68));
+
+            using (var path = RoundRect(bounds, 10))
+            using (var brush = new SolidBrush(bg))
+            using (var pen = new Pen(border, Selected ? 2f : 1f))
+            {
+                g.FillPath(brush, path);
+                g.DrawPath(pen, path);
+            }
+
+            // Mini live layout preview
+            var previewArea = new Rectangle(12, 10, Width - 24, 46);
+            int sampleCount = Info.Mode == TilingMode.Monocle ? 1 : (Info.Mode == TilingMode.CenteredMaster || Info.Mode == TilingMode.ThreeColumn || Info.Mode == TilingMode.Dwindle || Info.Mode == TilingMode.Bsp ? 4 : 3);
+            var rects = TilingEngine.ComputeRects(Info.Mode, previewArea, 3, 3, sampleCount, MasterRatio);
+            for (int i = 0; i < rects.Count; i++)
+            {
+                var r = rects[i];
+                Color fill = i == 0
+                    ? (Selected ? AccentColor : Color.FromArgb(180, AccentColor.R, AccentColor.G, AccentColor.B))
+                    : Color.FromArgb(51, 65, 85);
+                if (Info.Mode == TilingMode.Deck && i > 1)
+                {
+                    r = new Rectangle(r.X + 2, r.Y + 2, Math.Max(4, r.Width - 2), Math.Max(4, r.Height - 2));
+                }
+                using (var p = RoundRect(r, 3))
+                using (var b = new SolidBrush(fill))
+                {
+                    g.FillPath(b, p);
+                }
+            }
+
+            using (var titleFont = new Font("Segoe UI", 8.8f, FontStyle.Bold))
+            using (var subFont = new Font("Segoe UI", 7.1f, FontStyle.Regular))
+            using (var keyFont = new Font("Consolas", 6.9f, FontStyle.Bold))
+            using (var titleBrush = new SolidBrush(Selected ? Color.FromArgb(224, 247, 250) : Color.FromArgb(226, 232, 240)))
+            using (var subBrush = new SolidBrush(Color.FromArgb(148, 163, 184)))
+            {
+                var fmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter };
+                g.DrawString(Info.Title, titleFont, titleBrush, new RectangleF(4, 58, Width - 8, 17), fmt);
+                g.DrawString(Info.Description, subFont, subBrush, new RectangleF(4, 74, Width - 8, 15), fmt);
+
+                var badgeRect = new Rectangle(24, 92, Width - 48, 16);
+                Color badgeBg = Selected ? Color.FromArgb(55, AccentColor.R, AccentColor.G, AccentColor.B) : Color.FromArgb(13, 18, 26);
+                Color badgeFg = Selected ? AccentColor : Color.FromArgb(148, 163, 184);
+                using (var bp = RoundRect(badgeRect, 5))
+                using (var bb = new SolidBrush(badgeBg))
+                using (var bpen = new Pen(Selected ? AccentColor : Color.FromArgb(51, 65, 85), 1f))
+                using (var kb = new SolidBrush(badgeFg))
+                {
+                    g.FillPath(bb, bp);
+                    g.DrawPath(bpen, bp);
+                    g.DrawString(Info.HotkeyLabel, keyFont, kb, badgeRect, fmt);
+                }
+            }
+        }
+
+        public static GraphicsPath RoundRect(Rectangle r, int radius)
+        {
+            int d = radius * 2;
+            var path = new GraphicsPath();
+            if (r.Width < d || r.Height < d)
+            {
+                path.AddRectangle(r);
+                return path;
+            }
+            path.AddArc(r.X, r.Y, d, d, 180, 90);
+            path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+    }
+
+    public class LivePreviewPanel : Panel
+    {
+        public TilingMode Mode { get; set; }
+        public double MasterRatio { get; set; }
+        public int InnerGap { get; set; }
+        public int OuterGap { get; set; }
+        public AnimationStyle AnimStyle { get; set; }
+        public int DurationMs { get; set; }
+        public int StaggerMs { get; set; }
+        public bool AnimateEnabled { get; set; }
+        public Color AccentColor { get; set; }
+        public CornerPreference CornerStyle { get; set; }
+        public bool DimUnfocused { get; set; }
+        public int UnfocusedOpacity { get; set; }
+
+        private int _previewCount = 4;
+        private readonly Dictionary<int, RectangleF> _starts = new Dictionary<int, RectangleF>();
+        private readonly Dictionary<int, RectangleF> _targets = new Dictionary<int, RectangleF>();
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
+        private long _animStartTick;
+        private bool _animating;
+        private readonly System.Windows.Forms.Timer _timer;
+
+        public LivePreviewPanel()
+        {
+            Mode = TilingMode.MasterStack;
+            MasterRatio = 0.55;
+            InnerGap = 10;
+            OuterGap = 12;
+            AnimStyle = AnimationStyle.SmoothSpring;
+            DurationMs = 320;
+            StaggerMs = 24;
+            AnimateEnabled = true;
+            AccentColor = Color.FromArgb(34, 211, 238);
+            CornerStyle = CornerPreference.SmallRounded;
+            DimUnfocused = true;
+            UnfocusedOpacity = 90;
+            DoubleBuffered = true;
+            BackColor = Color.FromArgb(13, 18, 26);
+
+            _timer = new System.Windows.Forms.Timer { Interval = 16 };
+            _timer.Tick += (s, e) =>
+            {
+                if (_animating) Invalidate();
+            };
+            _timer.Start();
+            TriggerLayout(false);
+        }
+
+        public void TriggerLayout(bool spawnNew)
+        {
+            if (spawnNew)
+            {
+                _previewCount = (_previewCount >= 6) ? 2 : _previewCount + 1;
+            }
+
+            Rectangle area = new Rectangle(
+                Math.Max(6, OuterGap / 2),
+                Math.Max(6, OuterGap / 2),
+                Math.Max(40, Width - Math.Max(12, OuterGap)),
+                Math.Max(40, Height - Math.Max(12, OuterGap))
+            );
+            var rects = TilingEngine.ComputeRects(Mode, area, Math.Max(2, InnerGap / 2), Math.Max(2, InnerGap / 2), _previewCount, MasterRatio);
+
+            for (int i = 0; i < rects.Count; i++)
+            {
+                RectangleF target = rects[i];
+                if (spawnNew && i == rects.Count - 1)
+                {
+                    _starts[i] = CreateSpawnStartRect(target, AnimStyle);
+                }
+                else if (_targets.ContainsKey(i))
+                {
+                    _starts[i] = CurrentRect(i);
+                }
+                else
+                {
+                    _starts[i] = CreateSpawnStartRect(target, AnimStyle);
+                }
+                _targets[i] = target;
+            }
+
+            foreach (int key in _targets.Keys.Where(k => k >= rects.Count).ToList())
+            {
+                _targets.Remove(key);
+                _starts.Remove(key);
+            }
+
+            _animStartTick = _clock.ElapsedMilliseconds;
+            _animating = AnimateEnabled;
+            Invalidate();
+        }
+
+        private RectangleF CreateSpawnStartRect(RectangleF target, AnimationStyle style)
+        {
+            switch (style)
+            {
+                case AnimationStyle.SlideUp:
+                    return new RectangleF(target.X, target.Y + 45, target.Width, target.Height);
+                case AnimationStyle.SpringPop:
+                case AnimationStyle.ZoomFromCenter:
+                    float cx = target.X + target.Width / 2f;
+                    float cy = target.Y + target.Height / 2f;
+                    float w = Math.Max(16, target.Width * 0.25f);
+                    float h = Math.Max(16, target.Height * 0.25f);
+                    return new RectangleF(cx - w / 2f, cy - h / 2f, w, h);
+                default:
+                    return new RectangleF(target.X + target.Width * 0.12f, target.Y + target.Height * 0.12f, target.Width * 0.76f, target.Height * 0.76f);
+            }
+        }
+
+        private RectangleF CurrentRect(int i)
+        {
+            if (!_targets.ContainsKey(i)) return RectangleF.Empty;
+            if (!_animating || !_starts.ContainsKey(i)) return _targets[i];
+            long elapsed = _clock.ElapsedMilliseconds - _animStartTick - (i * Math.Max(0, StaggerMs));
+            if (elapsed <= 0) return _starts[i];
+            double rawT = (double)elapsed / Math.Max(50, DurationMs);
+            if (rawT >= 1.0)
+            {
+                return _targets[i];
+            }
+            double e = TilingEngine.Ease(AnimStyle, rawT);
+            RectangleF s = _starts[i];
+            RectangleF t = _targets[i];
+            return new RectangleF(
+                (float)(s.X + (t.X - s.X) * e),
+                (float)(s.Y + (t.Y - s.Y) * e),
+                (float)(s.Width + (t.Width - s.Width) * e),
+                (float)(s.Height + (t.Height - s.Height) * e)
+            );
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            if (Width > 30 && Height > 30) TriggerLayout(false);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            var outer = new Rectangle(0, 0, Width - 1, Height - 1);
+            using (var bg = new SolidBrush(Color.FromArgb(13, 18, 26)))
+            using (var border = new Pen(Color.FromArgb(37, 49, 69), 1f))
+            using (var path = ModeCard.RoundRect(outer, 10))
+            {
+                g.FillPath(bg, path);
+                g.DrawPath(border, path);
+            }
+
+            if (_animating)
+            {
+                long totalMs = Math.Max(50, DurationMs) + Math.Max(0, _previewCount - 1) * Math.Max(0, StaggerMs);
+                if (_clock.ElapsedMilliseconds - _animStartTick >= totalMs) _animating = false;
+            }
+
+            int cornerR = CornerStyle == CornerPreference.Sharp ? 1 : (CornerStyle == CornerPreference.Rounded ? 10 : 6);
+            int dimAlpha = DimUnfocused ? Math.Max(120, Math.Min(255, (int)Math.Round(UnfocusedOpacity * 2.55))) : 255;
+
+            for (int i = 0; i < _previewCount; i++)
+            {
+                RectangleF rf = CurrentRect(i);
+                Rectangle r = Rectangle.Round(rf);
+                if (r.Width < 2 || r.Height < 2) continue;
+
+                Color fill = i == 0
+                    ? Color.FromArgb(24 + AccentColor.R / 9, 28 + AccentColor.G / 9, 36 + AccentColor.B / 9)
+                    : Color.FromArgb(dimAlpha, 26, 35, 49);
+                Color stroke = i == 0 ? AccentColor : Color.FromArgb(dimAlpha, 71, 85, 105);
+
+                if (i == 0)
+                {
+                    using (var gp = ModeCard.RoundRect(r, cornerR))
+                    using (var gpen = new Pen(Color.FromArgb(65, AccentColor.R, AccentColor.G, AccentColor.B), 4f))
+                    {
+                        g.DrawPath(gpen, gp);
+                    }
+                }
+
+                using (var path = ModeCard.RoundRect(r, cornerR))
+                using (var b = new SolidBrush(fill))
+                using (var p = new Pen(stroke, i == 0 ? 1.8f : 1f))
+                {
+                    g.FillPath(b, path);
+                    g.DrawPath(p, path);
+                }
+
+                using (var font = new Font("Segoe UI", 8.5f, FontStyle.Bold))
+                using (var tb = new SolidBrush(i == 0 ? Color.FromArgb(224, 247, 250) : Color.FromArgb(dimAlpha, 148, 163, 184)))
+                {
+                    var fmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+                    g.DrawString(string.Format("Win {0}", i + 1), font, tb, r, fmt);
+                }
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _timer.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
+    public class MainForm : Form
+    {
+        private AppConfig _config;
+        private readonly string _configPath;
+        private readonly List<ModeCard> _modeCards = new List<ModeCard>();
+        private readonly Dictionary<IntPtr, Rectangle> _savedRects = new Dictionary<IntPtr, Rectangle>();
+        private readonly Dictionary<IntPtr, Rectangle> _lastTargets = new Dictionary<IntPtr, Rectangle>();
+        private readonly Dictionary<IntPtr, long> _enforceUntil = new Dictionary<IntPtr, long>();
+        private readonly HashSet<IntPtr> _knownWindows = new HashSet<IntPtr>();
+        private readonly List<ActiveAnimation> _animations = new List<ActiveAnimation>();
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
+        private readonly JavaScriptSerializer _json = new JavaScriptSerializer();
+
+        private LivePreviewPanel _preview;
+        private TrackBar _ratioBar;
+        private Label _ratioVal;
+        private TrackBar _innerGapBar;
+        private Label _innerGapVal;
+        private TrackBar _outerGapBar;
+        private Label _outerGapVal;
+        private CheckBox _animateChk;
+        private ComboBox _animStyleBox;
+        private TrackBar _durationBar;
+        private Label _durationVal;
+        private TrackBar _staggerBar;
+        private Label _staggerVal;
+        private CheckBox _borderChk;
+        private ComboBox _themeBox;
+        private ComboBox _cornerBox;
+        private CheckBox _dimChk;
+        private TrackBar _opacityBar;
+        private Label _opacityVal;
+        private CheckBox _autoTileChk;
+        private CheckBox _includeSelfChk;
+        private CheckBox _startupChk;
+        private Label _titleLbl;
+        private Button _tileBtn;
+        private Label _statusLbl;
+        private ListBox _windowList;
+        private NotifyIcon _tray;
+        private GlowBorderOverlay _glowOverlay;
+        private readonly HashSet<IntPtr> _styledWindows = new HashSet<IntPtr>();
+        private readonly HashSet<IntPtr> _floatingWindows = new HashSet<IntPtr>();
+        private readonly List<IntPtr> _windowOrder = new List<IntPtr>();
+        private readonly Dictionary<IntPtr, int> _windowWorkspaces = new Dictionary<IntPtr, int>();
+        private readonly Dictionary<int, string> _workspaceModes = new Dictionary<int, string>();
+        private readonly List<int> _registeredHotkeys = new List<int>();
+        private int _activeWorkspace = 1;
+        private int _recentWorkspace = 1;
+        private IntPtr _lastForeground = IntPtr.Zero;
+        private System.Windows.Forms.Timer _watchTimer;
+        private System.Windows.Forms.Timer _animTimer;
+        private System.Windows.Forms.Timer _effectsTimer;
+        private System.Windows.Forms.Timer _ipcTimer;
+        private EventWaitHandle _showEvent;
+        private bool _forceExit;
+        private bool _startHidden;
+        private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        private const string RunValueName = "RixorTill";
+
+        public MainForm(bool startHidden, EventWaitHandle showEvent)
+        {
+            _startHidden = startHidden;
+            _showEvent = showEvent;
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".rixortill");
+            _configPath = Path.Combine(dir, "gui-config.json");
+            _config = LoadConfig();
+
+            Text = "RixorTill — Multi-Mode Tiling Manager";
+            Size = new Size(1060, 720);
+            MinimumSize = new Size(920, 620);
+            StartPosition = FormStartPosition.CenterScreen;
+            BackColor = Color.FromArgb(12, 16, 23);
+            ForeColor = Color.FromArgb(238, 242, 247);
+            Font = new Font("Segoe UI", 9f);
+            Icon = CreateAppIcon();
+
+            _glowOverlay = new GlowBorderOverlay();
+
+            BuildUi();
+            BuildTray();
+            SyncControlsFromConfig();
+            RefreshWindowList();
+
+            foreach (var w in GetManageableWindows()) _knownWindows.Add(w.Handle);
+
+            _watchTimer = new System.Windows.Forms.Timer { Interval = 120 };
+            _watchTimer.Tick += WatchTimer_Tick;
+            _watchTimer.Start();
+
+            _animTimer = new System.Windows.Forms.Timer { Interval = 16 };
+            _animTimer.Tick += AnimTimer_Tick;
+            _animTimer.Start();
+
+            _effectsTimer = new System.Windows.Forms.Timer { Interval = 50 };
+            _effectsTimer.Tick += (s, e) => SyncVisualEffects();
+            _effectsTimer.Start();
+
+            _ipcTimer = new System.Windows.Forms.Timer { Interval = 250 };
+            _ipcTimer.Tick += (s, e) =>
+            {
+                if (_showEvent != null && _showEvent.WaitOne(0))
+                {
+                    ShowAndActivate();
+                }
+            };
+            _ipcTimer.Start();
+
+            Shown += (s, e) =>
+            {
+                RegisterGlobalHotkeys();
+                if (_config.AutoTile)
+                {
+                    TileWindowsNow(null);
+                }
+                if (_startHidden)
+                {
+                    Hide();
+                }
+            };
+        }
+
+        protected override void SetVisibleCore(bool value)
+        {
+            if (_startHidden && !IsHandleCreated)
+            {
+                CreateHandle();
+                RegisterGlobalHotkeys();
+                if (_config.AutoTile)
+                {
+                    TileWindowsNow(null);
+                }
+                value = false;
+            }
+            base.SetVisibleCore(value);
+        }
+
+        private const int HK_FOCUS_LEFT = 9201;
+        private const int HK_FOCUS_RIGHT = 9202;
+        private const int HK_FOCUS_UP = 9203;
+        private const int HK_FOCUS_DOWN = 9204;
+        private const int HK_FOCUS_LEFT_ALT = 9205;
+        private const int HK_FOCUS_RIGHT_ALT = 9206;
+        private const int HK_FOCUS_UP_ALT = 9207;
+        private const int HK_FOCUS_DOWN_ALT = 9208;
+        private const int HK_FOCUS_CYCLE = 9209;
+        private const int HK_MOVE_LEFT = 9211;
+        private const int HK_MOVE_RIGHT = 9212;
+        private const int HK_MOVE_UP = 9213;
+        private const int HK_MOVE_DOWN = 9214;
+        private const int HK_MOVE_LEFT_ALT = 9215;
+        private const int HK_MOVE_RIGHT_ALT = 9216;
+        private const int HK_MOVE_UP_ALT = 9217;
+        private const int HK_MOVE_DOWN_ALT = 9218;
+        private const int HK_RESIZE_W_MINUS = 9221;
+        private const int HK_RESIZE_W_PLUS = 9222;
+        private const int HK_RESIZE_H_MINUS = 9223;
+        private const int HK_RESIZE_H_PLUS = 9224;
+        private const int HK_TOGGLE_DIR = 9231;
+        private const int HK_TOGGLE_FLOAT = 9232;
+        private const int HK_TOGGLE_TILING = 9233;
+        private const int HK_TOGGLE_FULLSCREEN = 9234;
+        private const int HK_TOGGLE_MINIMIZED = 9235;
+        private const int HK_CLOSE_WIN = 9236;
+        private const int HK_EXIT = 9237;
+        private const int HK_RELOAD = 9238;
+        private const int HK_REDRAW = 9239;
+        private const int HK_LAUNCH_TERM = 9240;
+        private const int HK_WS_NEXT = 9241;
+        private const int HK_WS_PREV = 9242;
+        private const int HK_WS_RECENT = 9243;
+        private const int HK_WS_FOCUS_BASE = 9300; // 9301..9309
+        private const int HK_WS_MOVE_BASE = 9320;  // 9321..9329
+
+        private void RegisterKey(int id, uint mods, Keys key)
+        {
+            try
+            {
+                if (Native.RegisterHotKey(Handle, id, mods | Native.MOD_NOREPEAT, (uint)key))
+                {
+                    _registeredHotkeys.Add(id);
+                }
+            }
+            catch { }
+        }
+
+        private void RegisterGlobalHotkeys()
+        {
+            _registeredHotkeys.Clear();
+
+            uint alt = Native.MOD_ALT;
+            uint altShift = Native.MOD_ALT | Native.MOD_SHIFT;
+            uint altCtrl = Native.MOD_ALT | Native.MOD_CONTROL;
+
+            // 14 layout shortcuts (UNCHANGED: Alt+Ctrl+1..0 / R,D,B,S)
+            foreach (var info in TilingEngine.Modes)
+            {
+                RegisterKey(info.HotkeyId, altCtrl, info.HotkeyKey);
+            }
+
+            // RixorTill panel & control shortcuts
+            RegisterKey(Native.HOTKEY_CYCLE_MODE, altShift, Keys.G);
+            RegisterKey(Native.HOTKEY_TILE_NOW, altShift, Keys.T);
+            RegisterKey(Native.HOTKEY_TOGGLE_PAUSE, altShift, Keys.P);
+            RegisterKey(Native.HOTKEY_SHOW_PANEL, altShift, Keys.O);
+
+            // Real GlazeWM Focus shortcuts
+            RegisterKey(HK_FOCUS_LEFT, alt, Keys.H);
+            RegisterKey(HK_FOCUS_RIGHT, alt, Keys.L);
+            RegisterKey(HK_FOCUS_UP, alt, Keys.K);
+            RegisterKey(HK_FOCUS_DOWN, alt, Keys.J);
+            RegisterKey(HK_FOCUS_LEFT_ALT, alt, Keys.Left);
+            RegisterKey(HK_FOCUS_RIGHT_ALT, alt, Keys.Right);
+            RegisterKey(HK_FOCUS_UP_ALT, alt, Keys.Up);
+            RegisterKey(HK_FOCUS_DOWN_ALT, alt, Keys.Down);
+            RegisterKey(HK_FOCUS_CYCLE, alt, Keys.Space);
+
+            // Real GlazeWM Move/Swap shortcuts
+            RegisterKey(HK_MOVE_LEFT, altShift, Keys.H);
+            RegisterKey(HK_MOVE_RIGHT, altShift, Keys.L);
+            RegisterKey(HK_MOVE_UP, altShift, Keys.K);
+            RegisterKey(HK_MOVE_DOWN, altShift, Keys.J);
+            RegisterKey(HK_MOVE_LEFT_ALT, altShift, Keys.Left);
+            RegisterKey(HK_MOVE_RIGHT_ALT, altShift, Keys.Right);
+            RegisterKey(HK_MOVE_UP_ALT, altShift, Keys.Up);
+            RegisterKey(HK_MOVE_DOWN_ALT, altShift, Keys.Down);
+
+            // Real GlazeWM Resize shortcuts (ratio & gap adjustments)
+            RegisterKey(HK_RESIZE_W_MINUS, alt, Keys.U);
+            RegisterKey(HK_RESIZE_W_PLUS, alt, Keys.P);
+            RegisterKey(HK_RESIZE_H_MINUS, alt, Keys.I);
+            RegisterKey(HK_RESIZE_H_PLUS, alt, Keys.O);
+
+            // Real GlazeWM Window State shortcuts
+            RegisterKey(HK_TOGGLE_DIR, alt, Keys.V);
+            RegisterKey(HK_TOGGLE_FLOAT, altShift, Keys.Space);
+            RegisterKey(HK_TOGGLE_TILING, alt, Keys.T);
+            RegisterKey(HK_TOGGLE_FULLSCREEN, alt, Keys.F);
+            RegisterKey(HK_TOGGLE_MINIMIZED, alt, Keys.M);
+            RegisterKey(HK_CLOSE_WIN, altShift, Keys.Q);
+            RegisterKey(HK_LAUNCH_TERM, alt, Keys.Enter);
+
+            // Real GlazeWM WM Control shortcuts
+            RegisterKey(HK_EXIT, altShift, Keys.E);
+            RegisterKey(HK_RELOAD, altShift, Keys.R);
+            RegisterKey(HK_REDRAW, altShift, Keys.W);
+
+            // Real GlazeWM Workspaces (1..9) & cycling
+            RegisterKey(HK_WS_NEXT, alt, Keys.S);
+            RegisterKey(HK_WS_PREV, alt, Keys.A);
+            RegisterKey(HK_WS_RECENT, alt, Keys.D);
+            for (int ws = 1; ws <= 9; ws++)
+            {
+                Keys digit = (Keys)((int)Keys.D0 + ws);
+                RegisterKey(HK_WS_FOCUS_BASE + ws, alt, digit);
+                RegisterKey(HK_WS_MOVE_BASE + ws, altShift, digit);
+            }
+        }
+
+        private void UnregisterGlobalHotkeys()
+        {
+            foreach (int id in _registeredHotkeys)
+            {
+                try { Native.UnregisterHotKey(Handle, id); } catch { }
+            }
+            _registeredHotkeys.Clear();
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == Native.WM_HOTKEY)
+            {
+                HandleHotkey(m.WParam.ToInt32());
+            }
+            base.WndProc(ref m);
+        }
+
+        private void HandleHotkey(int id)
+        {
+            // 14 Layout shortcuts (Alt+Ctrl+...)
+            foreach (var info in TilingEngine.Modes)
+            {
+                if (info.HotkeyId == id)
+                {
+                    SelectMode(info.Mode, true);
+                    _tray.ShowBalloonTip(800, "RixorTill", "Mode: " + info.Title + " (" + info.HotkeyLabel + ")", ToolTipIcon.Info);
+                    return;
+                }
+            }
+
+            if (id >= HK_WS_FOCUS_BASE + 1 && id <= HK_WS_FOCUS_BASE + 9)
+            {
+                SwitchWorkspace(id - HK_WS_FOCUS_BASE);
+                return;
+            }
+            if (id >= HK_WS_MOVE_BASE + 1 && id <= HK_WS_MOVE_BASE + 9)
+            {
+                MoveFocusedWindowToWorkspace(id - HK_WS_MOVE_BASE);
+                return;
+            }
+
+            switch (id)
+            {
+                case Native.HOTKEY_CYCLE_MODE:
+                    int idx = LayoutEngineIndex(_config.TilingMode);
+                    var next = TilingEngine.Modes[(idx + 1) % TilingEngine.Modes.Count];
+                    SelectMode(next.Mode, true);
+                    _tray.ShowBalloonTip(800, "RixorTill", "Mode: " + next.Title, ToolTipIcon.Info);
+                    break;
+                case Native.HOTKEY_TILE_NOW:
+                case HK_REDRAW:
+                    TileWindowsNow(null);
+                    break;
+                case Native.HOTKEY_TOGGLE_PAUSE:
+                    _config.AutoTile = !_config.AutoTile;
+                    _autoTileChk.Checked = _config.AutoTile;
+                    SaveConfig();
+                    string msg = _config.AutoTile ? "Auto-tiling resumed" : "Auto-tiling paused";
+                    SetStatus(msg, _config.AutoTile);
+                    _tray.ShowBalloonTip(800, "RixorTill", msg, ToolTipIcon.Info);
+                    break;
+                case Native.HOTKEY_SHOW_PANEL:
+                    if (Visible) Hide();
+                    else ShowAndActivate();
+                    break;
+                case HK_FOCUS_LEFT:
+                case HK_FOCUS_LEFT_ALT:
+                    FocusInDirection(-1, 0);
+                    break;
+                case HK_FOCUS_RIGHT:
+                case HK_FOCUS_RIGHT_ALT:
+                    FocusInDirection(1, 0);
+                    break;
+                case HK_FOCUS_UP:
+                case HK_FOCUS_UP_ALT:
+                    FocusInDirection(0, -1);
+                    break;
+                case HK_FOCUS_DOWN:
+                case HK_FOCUS_DOWN_ALT:
+                    FocusInDirection(0, 1);
+                    break;
+                case HK_FOCUS_CYCLE:
+                    CycleFocusedWindow();
+                    break;
+                case HK_MOVE_LEFT:
+                case HK_MOVE_LEFT_ALT:
+                    MoveFocusedInDirection(-1, 0);
+                    break;
+                case HK_MOVE_RIGHT:
+                case HK_MOVE_RIGHT_ALT:
+                    MoveFocusedInDirection(1, 0);
+                    break;
+                case HK_MOVE_UP:
+                case HK_MOVE_UP_ALT:
+                    MoveFocusedInDirection(0, -1);
+                    break;
+                case HK_MOVE_DOWN:
+                case HK_MOVE_DOWN_ALT:
+                    MoveFocusedInDirection(0, 1);
+                    break;
+                case HK_RESIZE_W_MINUS:
+                    AdjustMasterRatio(-0.05);
+                    break;
+                case HK_RESIZE_W_PLUS:
+                    AdjustMasterRatio(0.05);
+                    break;
+                case HK_RESIZE_H_MINUS:
+                    AdjustInnerGap(-2);
+                    break;
+                case HK_RESIZE_H_PLUS:
+                    AdjustInnerGap(2);
+                    break;
+                case HK_TOGGLE_DIR:
+                    ToggleOrientationMode();
+                    break;
+                case HK_TOGGLE_FLOAT:
+                    ToggleFocusedFloating(true);
+                    break;
+                case HK_TOGGLE_TILING:
+                    ToggleFocusedFloating(false);
+                    break;
+                case HK_TOGGLE_FULLSCREEN:
+                    ToggleFocusedFullscreen();
+                    break;
+                case HK_TOGGLE_MINIMIZED:
+                    MinimizeFocusedWindow();
+                    break;
+                case HK_CLOSE_WIN:
+                    CloseFocusedWindow();
+                    break;
+                case HK_LAUNCH_TERM:
+                    LaunchTerminal();
+                    break;
+                case HK_WS_NEXT:
+                    SwitchWorkspace((_activeWorkspace % 9) + 1);
+                    break;
+                case HK_WS_PREV:
+                    SwitchWorkspace(((_activeWorkspace + 7) % 9) + 1);
+                    break;
+                case HK_WS_RECENT:
+                    SwitchWorkspace(_recentWorkspace);
+                    break;
+                case HK_RELOAD:
+                    _config = LoadConfig();
+                    SyncControlsFromConfig();
+                    TileWindowsNow(null);
+                    _tray.ShowBalloonTip(800, "RixorTill", "Config reloaded", ToolTipIcon.Info);
+                    break;
+                case HK_EXIT:
+                    _forceExit = true;
+                    _tray.Visible = false;
+                    Close();
+                    break;
+            }
+        }
+
+        private void FocusInDirection(int dx, int dy)
+        {
+            var windows = GetManageableWindows();
+            if (windows.Count < 2) return;
+            IntPtr fg = Native.GetForegroundWindow();
+            var current = windows.FirstOrDefault(w => w.Handle == fg);
+            if (current == null)
+            {
+                Native.SetForegroundWindow(windows[0].Handle);
+                return;
+            }
+
+            Rectangle cr = Native.GetVisualRect(current.Handle);
+            int cx = cr.X + cr.Width / 2;
+            int cy = cr.Y + cr.Height / 2;
+            WindowItem best = null;
+            double bestScore = double.MaxValue;
+
+            foreach (var w in windows)
+            {
+                if (w.Handle == fg) continue;
+                Rectangle r = Native.GetVisualRect(w.Handle);
+                int vx = (r.X + r.Width / 2) - cx;
+                int vy = (r.Y + r.Height / 2) - cy;
+                int primary = dx != 0 ? vx * dx : vy * dy;
+                int secondary = dx != 0 ? Math.Abs(vy) : Math.Abs(vx);
+                if (primary <= 10) continue;
+                double score = primary + secondary * 2.0;
+                if (score < bestScore)
+                {
+                    bestScore = score;
+                    best = w;
+                }
+            }
+
+            if (best != null)
+            {
+                Native.SetForegroundWindow(best.Handle);
+            }
+        }
+
+        private void CycleFocusedWindow()
+        {
+            var windows = GetManageableWindows();
+            if (windows.Count == 0) return;
+            IntPtr fg = Native.GetForegroundWindow();
+            int idx = windows.FindIndex(w => w.Handle == fg);
+            var next = windows[(idx + 1) % windows.Count];
+            Native.SetForegroundWindow(next.Handle);
+        }
+
+        private void MoveFocusedInDirection(int dx, int dy)
+        {
+            var windows = GetManageableWindows();
+            if (windows.Count < 2) return;
+            IntPtr fg = Native.GetForegroundWindow();
+            int fromIdx = windows.FindIndex(w => w.Handle == fg);
+            if (fromIdx < 0) return;
+
+            Rectangle cr = Native.GetVisualRect(fg);
+            int cx = cr.X + cr.Width / 2;
+            int cy = cr.Y + cr.Height / 2;
+            int bestIdx = -1;
+            double bestScore = double.MaxValue;
+
+            for (int i = 0; i < windows.Count; i++)
+            {
+                if (i == fromIdx) continue;
+                Rectangle r = Native.GetVisualRect(windows[i].Handle);
+                int vx = (r.X + r.Width / 2) - cx;
+                int vy = (r.Y + r.Height / 2) - cy;
+                int primary = dx != 0 ? vx * dx : vy * dy;
+                int secondary = dx != 0 ? Math.Abs(vy) : Math.Abs(vx);
+                if (primary <= 10) continue;
+                double score = primary + secondary * 2.0;
+                if (score < bestScore)
+                {
+                    bestScore = score;
+                    bestIdx = i;
+                }
+            }
+
+            if (bestIdx < 0)
+            {
+                bestIdx = (dx + dy > 0)
+                    ? (fromIdx + 1) % windows.Count
+                    : (fromIdx + windows.Count - 1) % windows.Count;
+            }
+
+            SyncWindowOrder(windows);
+            int orderA = _windowOrder.IndexOf(windows[fromIdx].Handle);
+            int orderB = _windowOrder.IndexOf(windows[bestIdx].Handle);
+            if (orderA >= 0 && orderB >= 0)
+            {
+                IntPtr tmp = _windowOrder[orderA];
+                _windowOrder[orderA] = _windowOrder[orderB];
+                _windowOrder[orderB] = tmp;
+                TileWindowsNow(null);
+            }
+        }
+
+        private void AdjustMasterRatio(double delta)
+        {
+            _config.MasterRatio = Math.Max(0.2, Math.Min(0.85, Math.Round(_config.MasterRatio + delta, 2)));
+            int pct = (int)Math.Round(_config.MasterRatio * 100);
+            _ratioBar.Value = Math.Max(20, Math.Min(85, pct));
+            _ratioVal.Text = pct + "%";
+            _preview.MasterRatio = _config.MasterRatio;
+            foreach (var c in _modeCards) { c.MasterRatio = _config.MasterRatio; c.Invalidate(); }
+            _preview.TriggerLayout(false);
+            SaveConfig();
+            TileWindowsNow(null);
+        }
+
+        private void AdjustInnerGap(int delta)
+        {
+            _config.InnerGap = Math.Max(0, Math.Min(32, _config.InnerGap + delta));
+            _innerGapBar.Value = _config.InnerGap;
+            _innerGapVal.Text = _config.InnerGap + " px";
+            _preview.InnerGap = _config.InnerGap;
+            _preview.TriggerLayout(false);
+            SaveConfig();
+            TileWindowsNow(null);
+        }
+
+        private void ToggleOrientationMode()
+        {
+            var mode = TilingEngine.ParseMode(_config.TilingMode);
+            TilingMode next;
+            if (mode == TilingMode.MasterStack) next = TilingMode.MasterTop;
+            else if (mode == TilingMode.MasterTop) next = TilingMode.MasterRight;
+            else if (mode == TilingMode.MasterRight) next = TilingMode.MasterBottom;
+            else if (mode == TilingMode.MasterBottom) next = TilingMode.MasterStack;
+            else if (mode == TilingMode.Columns) next = TilingMode.Rows;
+            else if (mode == TilingMode.Rows) next = TilingMode.Columns;
+            else next = TilingMode.MasterStack;
+            SelectMode(next, true);
+            _tray.ShowBalloonTip(700, "RixorTill", "Mode: " + next, ToolTipIcon.Info);
+        }
+
+        private void ToggleFocusedFloating(bool centerWhenFloating)
+        {
+            IntPtr fg = Native.GetForegroundWindow();
+            if (fg == IntPtr.Zero || fg == Handle || !Native.IsWindow(fg)) return;
+
+            if (_floatingWindows.Contains(fg))
+            {
+                _floatingWindows.Remove(fg);
+                SetStatus("Window set to tiling", true);
+                TileWindowsNow(null);
+            }
+            else
+            {
+                _floatingWindows.Add(fg);
+                if (centerWhenFloating)
+                {
+                    if (Native.IsZoomed(fg)) Native.EnsureUnmaximized(fg, null);
+                    Rectangle work = Screen.FromHandle(fg).WorkingArea;
+                    int fw = Math.Min(work.Width - 120, Math.Max(640, (int)(work.Width * 0.65)));
+                    int fh = Math.Min(work.Height - 100, Math.Max(420, (int)(work.Height * 0.7)));
+                    Native.SetVisualRect(fg, new Rectangle(work.X + (work.Width - fw) / 2, work.Y + (work.Height - fh) / 2, fw, fh));
+                }
+                SetStatus("Window set to floating", true);
+                TileWindowsNow(null, true);
+            }
+        }
+
+        private void ToggleFocusedFullscreen()
+        {
+            IntPtr fg = Native.GetForegroundWindow();
+            if (fg == IntPtr.Zero || fg == Handle || !Native.IsWindow(fg)) return;
+
+            if (Native.IsZoomed(fg))
+            {
+                Native.EnsureUnmaximized(fg, null);
+                _enforceUntil.Remove(fg);
+                TileWindowsNow(null, true);
+            }
+            else
+            {
+                _enforceUntil.Remove(fg);
+                Native.ShowWindow(fg, Native.SW_MAXIMIZE);
+                _glowOverlay.HideOverlay();
+            }
+        }
+
+        private void MinimizeFocusedWindow()
+        {
+            IntPtr fg = Native.GetForegroundWindow();
+            if (fg == IntPtr.Zero || fg == Handle || !Native.IsWindow(fg)) return;
+            Native.ShowWindow(fg, Native.SW_MINIMIZE);
+            TileWindowsNow(null, true);
+        }
+
+        private void CloseFocusedWindow()
+        {
+            IntPtr fg = Native.GetForegroundWindow();
+            if (fg == IntPtr.Zero || fg == Handle || !Native.IsWindow(fg)) return;
+            Native.PostMessage(fg, Native.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+        }
+
+        private void LaunchTerminal()
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo { FileName = "wt.exe", UseShellExecute = true });
+            }
+            catch
+            {
+                try { Process.Start(new ProcessStartInfo { FileName = "cmd.exe", UseShellExecute = true }); } catch { }
+            }
+        }
+
+        private void SwitchWorkspace(int targetWs)
+        {
+            if (targetWs < 1 || targetWs > 9 || targetWs == _activeWorkspace) return;
+
+            // Remember mode for current workspace
+            _workspaceModes[_activeWorkspace] = _config.TilingMode;
+
+            // Tag any currently visible manageable windows into the active workspace
+            foreach (var w in GetManageableWindows())
+            {
+                if (!_windowWorkspaces.ContainsKey(w.Handle))
+                {
+                    _windowWorkspaces[w.Handle] = _activeWorkspace;
+                }
+            }
+
+            // Clean up closed window handles
+            foreach (var stale in _windowWorkspaces.Keys.Where(h => !Native.IsWindow(h)).ToList())
+            {
+                _windowWorkspaces.Remove(stale);
+                _floatingWindows.Remove(stale);
+            }
+
+            _recentWorkspace = _activeWorkspace;
+            _activeWorkspace = targetWs;
+
+            foreach (var kv in _windowWorkspaces.ToList())
+            {
+                if (!Native.IsWindow(kv.Key)) continue;
+                if (kv.Value == _activeWorkspace)
+                {
+                    Native.ShowWindow(kv.Key, Native.SW_SHOWNOACTIVATE);
+                }
+                else
+                {
+                    Native.ShowWindow(kv.Key, Native.SW_HIDE);
+                }
+            }
+
+            string wsMode;
+            if (_workspaceModes.TryGetValue(_activeWorkspace, out wsMode))
+            {
+                _config.TilingMode = wsMode;
+                SyncControlsFromConfig();
+            }
+
+            SetStatus("Workspace " + _activeWorkspace + " — " + _config.TilingMode, true);
+            _tray.ShowBalloonTip(700, "RixorTill", "Workspace " + _activeWorkspace, ToolTipIcon.Info);
+
+            var visible = GetManageableWindows();
+            if (visible.Count > 0)
+            {
+                Native.SetForegroundWindow(visible[0].Handle);
+                TileWindowsNow(null, true);
+            }
+            else
+            {
+                _glowOverlay.HideOverlay();
+                RefreshWindowList();
+            }
+        }
+
+        private void MoveFocusedWindowToWorkspace(int targetWs)
+        {
+            if (targetWs < 1 || targetWs > 9) return;
+            IntPtr fg = Native.GetForegroundWindow();
+            if (fg == IntPtr.Zero || fg == Handle || !Native.IsWindow(fg)) return;
+
+            _windowWorkspaces[fg] = targetWs;
+            if (targetWs != _activeWorkspace)
+            {
+                SwitchWorkspace(targetWs);
+                Native.SetForegroundWindow(fg);
+            }
+        }
+
+        private void ShowAllWorkspaceWindows()
+        {
+            foreach (var kv in _windowWorkspaces.ToList())
+            {
+                if (Native.IsWindow(kv.Key))
+                {
+                    Native.ShowWindow(kv.Key, Native.SW_SHOWNOACTIVATE);
+                }
+            }
+        }
+
+        private void SyncWindowOrder(List<WindowItem> windows)
+        {
+            var alive = new HashSet<IntPtr>(windows.Select(w => w.Handle));
+            _windowOrder.RemoveAll(h => !alive.Contains(h));
+            foreach (var w in windows)
+            {
+                if (!_windowOrder.Contains(w.Handle))
+                {
+                    _windowOrder.Add(w.Handle);
+                }
+            }
+        }
+
+        private static int LayoutEngineIndex(string id)
+        {
+            for (int i = 0; i < TilingEngine.Modes.Count; i++)
+            {
+                if (string.Equals(TilingEngine.Modes[i].Id, id, StringComparison.OrdinalIgnoreCase)) return i;
+            }
+            return 0;
+        }
+
+        private Icon CreateAppIcon()
+        {
+            try
+            {
+                Icon extracted = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                if (extracted != null) return extracted;
+            }
+            catch { }
+            using (var bmp = new Bitmap(32, 32))
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.Clear(Color.FromArgb(12, 16, 23));
+                using (var accent = new SolidBrush(Color.FromArgb(34, 211, 238)))
+                using (var slate = new SolidBrush(Color.FromArgb(56, 75, 102)))
+                {
+                    g.FillRectangle(accent, 3, 3, 14, 26);
+                    g.FillRectangle(slate, 19, 3, 10, 12);
+                    g.FillRectangle(slate, 19, 17, 10, 12);
+                }
+                return Icon.FromHandle(bmp.GetHicon());
+            }
+        }
+
+        private void BuildUi()
+        {
+            var root = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 2,
+                RowCount = 2,
+                Padding = new Padding(14)
+            };
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 65f));
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35f));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 58f));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            Controls.Add(root);
+
+            // Header
+            var header = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(20, 27, 38), Padding = new Padding(16, 8, 16, 8), Margin = new Padding(0, 0, 0, 10) };
+            root.SetColumnSpan(header, 2);
+            root.Controls.Add(header, 0, 0);
+
+            var logoBox = new PictureBox
+            {
+                Image = Icon.ToBitmap(),
+                SizeMode = PictureBoxSizeMode.Zoom,
+                Size = new Size(34, 34),
+                Location = new Point(12, 7),
+                BackColor = Color.Transparent
+            };
+            header.Controls.Add(logoBox);
+
+            var title = new Label
+            {
+                Text = "RixorTill",
+                Font = new Font("Segoe UI", 15f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(34, 211, 238),
+                AutoSize = true,
+                Location = new Point(54, 9)
+            };
+            _titleLbl = title;
+            var subtitle = new Label
+            {
+                Text = "14 Tiling Modes  •  Animated Window Open & Relayout",
+                Font = new Font("Segoe UI", 8.5f),
+                ForeColor = Color.FromArgb(148, 163, 184),
+                AutoSize = true,
+                Location = new Point(158, 16)
+            };
+            _statusLbl = new Label
+            {
+                Text = "Ready",
+                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(52, 211, 153),
+                AutoSize = false,
+                TextAlign = ContentAlignment.MiddleRight,
+                Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                Size = new Size(300, 24),
+                Location = new Point(header.Width - 318, 12)
+            };
+            header.Resize += (s, e) => { _statusLbl.Left = header.Width - _statusLbl.Width - 16; };
+            header.Controls.Add(title);
+            header.Controls.Add(subtitle);
+            header.Controls.Add(_statusLbl);
+
+            // Left column: Mode grid
+            var leftCard = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(17, 23, 33), Padding = new Padding(12), Margin = new Padding(0, 0, 10, 0) };
+            root.Controls.Add(leftCard, 0, 1);
+
+            var modesHdr = new Label
+            {
+                Text = "SELECT TILING MODE",
+                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(148, 163, 184),
+                Dock = DockStyle.Top,
+                Height = 24
+            };
+            var grid = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                AutoScroll = true,
+                WrapContents = true,
+                BackColor = Color.Transparent
+            };
+            foreach (var info in TilingEngine.Modes)
+            {
+                var card = new ModeCard(info);
+                card.Click += (s, e) => SelectMode(info.Mode, true);
+                _modeCards.Add(card);
+                grid.Controls.Add(card);
+            }
+            leftCard.Controls.Add(grid);
+            leftCard.Controls.Add(modesHdr);
+
+            // Right column: preview + settings + actions
+            var rightCard = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(17, 23, 33), Padding = new Padding(14), AutoScroll = true };
+            root.Controls.Add(rightCard, 1, 1);
+
+            int y = 8;
+            var prevHdr = new Label { Text = "LIVE ANIMATION PREVIEW", Font = new Font("Segoe UI", 8f, FontStyle.Bold), ForeColor = Color.FromArgb(148, 163, 184), Location = new Point(12, y), AutoSize = true };
+            rightCard.Controls.Add(prevHdr);
+            y += 20;
+
+            _preview = new LivePreviewPanel { Location = new Point(12, y), Size = new Size(300, 138), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            rightCard.Controls.Add(_preview);
+            y += 146;
+
+            var simBtn = MakeButton("Animate New Window Preview", Color.FromArgb(30, 41, 59), Color.FromArgb(224, 242, 254), new Point(12, y), new Size(300, 30));
+            simBtn.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            simBtn.Click += (s, e) => { _preview.TriggerLayout(true); };
+            rightCard.Controls.Add(simBtn);
+            y += 40;
+
+            // Sliders
+            y = AddSliderRow(rightCard, y, "Master Ratio", 20, 85, 55, out _ratioBar, out _ratioVal);
+            _ratioBar.Scroll += (s, e) =>
+            {
+                _config.MasterRatio = _ratioBar.Value / 100.0;
+                _ratioVal.Text = _ratioBar.Value + "%";
+                _preview.MasterRatio = _config.MasterRatio;
+                foreach (var c in _modeCards) { c.MasterRatio = _config.MasterRatio; c.Invalidate(); }
+                _preview.TriggerLayout(false);
+                SaveConfig();
+            };
+
+            y = AddSliderRow(rightCard, y, "Inner Gap", 0, 32, 10, out _innerGapBar, out _innerGapVal);
+            _innerGapBar.Scroll += (s, e) =>
+            {
+                _config.InnerGap = _innerGapBar.Value;
+                _innerGapVal.Text = _innerGapBar.Value + " px";
+                _preview.InnerGap = _config.InnerGap;
+                _preview.TriggerLayout(false);
+                SaveConfig();
+            };
+
+            y = AddSliderRow(rightCard, y, "Outer Gap", 0, 40, 12, out _outerGapBar, out _outerGapVal);
+            _outerGapBar.Scroll += (s, e) =>
+            {
+                _config.OuterGap = _outerGapBar.Value;
+                _outerGapVal.Text = _outerGapBar.Value + " px";
+                _preview.OuterGap = _config.OuterGap;
+                _preview.TriggerLayout(false);
+                SaveConfig();
+            };
+
+            // Animation controls
+            _animateChk = new CheckBox
+            {
+                Text = "Animate new windows & layout changes",
+                Location = new Point(12, y),
+                AutoSize = true,
+                ForeColor = Color.FromArgb(226, 232, 240)
+            };
+            _animateChk.CheckedChanged += (s, e) =>
+            {
+                _config.AnimateWindows = _animateChk.Checked;
+                _preview.AnimateEnabled = _config.AnimateWindows;
+                SaveConfig();
+            };
+            rightCard.Controls.Add(_animateChk);
+            y += 26;
+
+            var styleLbl = new Label { Text = "Animation Style", Location = new Point(12, y + 3), AutoSize = true, ForeColor = Color.FromArgb(148, 163, 184), Font = new Font("Segoe UI", 8.2f) };
+            _animStyleBox = new ComboBox
+            {
+                Location = new Point(112, y),
+                Size = new Size(200, 24),
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                BackColor = Color.FromArgb(13, 18, 26),
+                ForeColor = Color.FromArgb(238, 242, 247),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+            };
+            _animStyleBox.Items.AddRange(Enum.GetNames(typeof(AnimationStyle)));
+            _animStyleBox.SelectedIndexChanged += (s, e) =>
+            {
+                _config.AnimationStyle = Convert.ToString(_animStyleBox.SelectedItem);
+                _preview.AnimStyle = ParseAnimStyle(_config.AnimationStyle);
+                _preview.TriggerLayout(true);
+                SaveConfig();
+            };
+            rightCard.Controls.Add(styleLbl);
+            rightCard.Controls.Add(_animStyleBox);
+            y += 32;
+
+            y = AddSliderRow(rightCard, y, "Duration", 80, 700, 320, out _durationBar, out _durationVal);
+            _durationBar.TickFrequency = 40;
+            _durationBar.Scroll += (s, e) =>
+            {
+                _config.AnimationDurationMs = _durationBar.Value;
+                _durationVal.Text = _durationBar.Value + " ms";
+                _preview.DurationMs = _config.AnimationDurationMs;
+                SaveConfig();
+            };
+
+            y = AddSliderRow(rightCard, y, "Stagger", 0, 60, 24, out _staggerBar, out _staggerVal);
+            _staggerBar.Scroll += (s, e) =>
+            {
+                _config.AnimationStaggerMs = _staggerBar.Value;
+                _staggerVal.Text = _staggerBar.Value + " ms";
+                _preview.StaggerMs = _config.AnimationStaggerMs;
+                _preview.TriggerLayout(true);
+                SaveConfig();
+            };
+
+            // Appearance & visual effects controls
+            var fxHdr = new Label
+            {
+                Text = "VISUAL EFFECTS",
+                Font = new Font("Segoe UI", 8f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(148, 163, 184),
+                Location = new Point(12, y + 2),
+                AutoSize = true
+            };
+            rightCard.Controls.Add(fxHdr);
+            y += 22;
+
+            _borderChk = new CheckBox
+            {
+                Text = "Glowing focused window border",
+                Location = new Point(12, y),
+                AutoSize = true,
+                ForeColor = Color.FromArgb(226, 232, 240)
+            };
+            _borderChk.CheckedChanged += (s, e) =>
+            {
+                _config.FocusedBorderEnabled = _borderChk.Checked;
+                if (!_config.FocusedBorderEnabled) _glowOverlay.HideOverlay();
+                SyncVisualEffects(true);
+                SaveConfig();
+            };
+            rightCard.Controls.Add(_borderChk);
+            y += 26;
+
+            var themeLbl = new Label { Text = "Accent Theme", Location = new Point(12, y + 3), AutoSize = true, ForeColor = Color.FromArgb(148, 163, 184), Font = new Font("Segoe UI", 8.2f) };
+            _themeBox = new ComboBox
+            {
+                Location = new Point(112, y),
+                Size = new Size(200, 24),
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                BackColor = Color.FromArgb(13, 18, 26),
+                ForeColor = Color.FromArgb(238, 242, 247),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+            };
+            _themeBox.Items.AddRange(ThemePalette.Names);
+            _themeBox.SelectedIndexChanged += (s, e) =>
+            {
+                _config.ThemeColor = Convert.ToString(_themeBox.SelectedItem);
+                ApplyThemeColor();
+                SyncVisualEffects(true);
+                SaveConfig();
+            };
+            rightCard.Controls.Add(themeLbl);
+            rightCard.Controls.Add(_themeBox);
+            y += 30;
+
+            var cornerLbl = new Label { Text = "Corner Style", Location = new Point(12, y + 3), AutoSize = true, ForeColor = Color.FromArgb(148, 163, 184), Font = new Font("Segoe UI", 8.2f) };
+            _cornerBox = new ComboBox
+            {
+                Location = new Point(112, y),
+                Size = new Size(200, 24),
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                BackColor = Color.FromArgb(13, 18, 26),
+                ForeColor = Color.FromArgb(238, 242, 247),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+            };
+            _cornerBox.Items.AddRange(Enum.GetNames(typeof(CornerPreference)));
+            _cornerBox.SelectedIndexChanged += (s, e) =>
+            {
+                _config.CornerStyle = Convert.ToString(_cornerBox.SelectedItem);
+                _preview.CornerStyle = ParseCornerStyle(_config.CornerStyle);
+                _preview.Invalidate();
+                SyncVisualEffects(true);
+                SaveConfig();
+            };
+            rightCard.Controls.Add(cornerLbl);
+            rightCard.Controls.Add(_cornerBox);
+            y += 30;
+
+            _dimChk = new CheckBox
+            {
+                Text = "Dim unfocused windows (transparency)",
+                Location = new Point(12, y),
+                AutoSize = true,
+                ForeColor = Color.FromArgb(226, 232, 240)
+            };
+            _dimChk.CheckedChanged += (s, e) =>
+            {
+                _config.DimUnfocused = _dimChk.Checked;
+                _preview.DimUnfocused = _config.DimUnfocused;
+                _preview.Invalidate();
+                SyncVisualEffects(true);
+                SaveConfig();
+            };
+            rightCard.Controls.Add(_dimChk);
+            y += 24;
+
+            y = AddSliderRow(rightCard, y, "Unfocused Opacity", 60, 100, 90, out _opacityBar, out _opacityVal);
+            _opacityBar.Scroll += (s, e) =>
+            {
+                _config.UnfocusedOpacity = _opacityBar.Value;
+                _opacityVal.Text = _opacityBar.Value + "%";
+                _preview.UnfocusedOpacity = _config.UnfocusedOpacity;
+                _preview.Invalidate();
+                SyncVisualEffects(true);
+                SaveConfig();
+            };
+
+            _autoTileChk = new CheckBox
+            {
+                Text = "Auto-tile newly opened windows",
+                Location = new Point(12, y),
+                AutoSize = true,
+                ForeColor = Color.FromArgb(56, 189, 248)
+            };
+            _autoTileChk.CheckedChanged += (s, e) =>
+            {
+                _config.AutoTile = _autoTileChk.Checked;
+                SetStatus(_config.AutoTile ? "Auto-tiling ON" : "Auto-tiling paused", _config.AutoTile);
+                SaveConfig();
+            };
+            rightCard.Controls.Add(_autoTileChk);
+            y += 24;
+
+            _includeSelfChk = new CheckBox
+            {
+                Text = "Include RixorTill window when tiling",
+                Location = new Point(12, y),
+                AutoSize = true,
+                ForeColor = Color.FromArgb(148, 163, 184)
+            };
+            _includeSelfChk.CheckedChanged += (s, e) =>
+            {
+                _config.IncludeSelf = _includeSelfChk.Checked;
+                SaveConfig();
+                RefreshWindowList();
+            };
+            rightCard.Controls.Add(_includeSelfChk);
+            y += 24;
+
+            _startupChk = new CheckBox
+            {
+                Text = "Run in background on Windows startup",
+                Location = new Point(12, y),
+                AutoSize = true,
+                ForeColor = Color.FromArgb(148, 163, 184)
+            };
+            _startupChk.Checked = IsStartupEnabled();
+            _startupChk.CheckedChanged += (s, e) => SetStartupEnabled(_startupChk.Checked);
+            rightCard.Controls.Add(_startupChk);
+            y += 24;
+
+            var hkLbl = new Label
+            {
+                Text = "Alt+Ctrl+1..0/R,D,B,S Layouts • Alt+H/J/K/L Focus • Alt+Shift+H/J/K/L Move • Alt+1..9 WS",
+                Location = new Point(12, y),
+                Size = new Size(300, 26),
+                Font = new Font("Segoe UI", 7.1f),
+                ForeColor = Color.FromArgb(100, 116, 139),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+            };
+            rightCard.Controls.Add(hkLbl);
+            y += 28;
+
+            // Primary action buttons
+            var tileBtn = MakeButton("Tile Now", Color.FromArgb(34, 211, 238), Color.FromArgb(6, 19, 31), new Point(12, y), new Size(146, 36));
+            tileBtn.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
+            tileBtn.Click += (s, e) => TileWindowsNow(null);
+            _tileBtn = tileBtn;
+
+            var restoreBtn = MakeButton("Restore Windows", Color.FromArgb(30, 41, 59), Color.FromArgb(226, 232, 240), new Point(166, y), new Size(146, 36));
+            restoreBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            restoreBtn.Click += (s, e) => RestoreWindows();
+            rightCard.Controls.Add(tileBtn);
+            rightCard.Controls.Add(restoreBtn);
+            y += 46;
+
+            // Open windows list
+            var winHdr = new Label { Text = "DETECTED WINDOWS", Font = new Font("Segoe UI", 8f, FontStyle.Bold), ForeColor = Color.FromArgb(148, 163, 184), Location = new Point(12, y), AutoSize = true };
+            var refreshBtn = new LinkLabel { Text = "Refresh", Location = new Point(262, y), AutoSize = true, LinkColor = Color.FromArgb(56, 189, 248), Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            refreshBtn.Click += (s, e) => RefreshWindowList();
+            rightCard.Controls.Add(winHdr);
+            rightCard.Controls.Add(refreshBtn);
+            y += 20;
+
+            _windowList = new ListBox
+            {
+                Location = new Point(12, y),
+                Size = new Size(300, 96),
+                BackColor = Color.FromArgb(13, 18, 26),
+                ForeColor = Color.FromArgb(203, 213, 225),
+                BorderStyle = BorderStyle.FixedSingle,
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+            };
+            rightCard.Controls.Add(_windowList);
+            y += 106;
+
+            var uninstallBtn = MakeButton("Uninstall RixorTill", Color.FromArgb(46, 22, 30), Color.FromArgb(251, 113, 133), new Point(12, y), new Size(300, 32));
+            uninstallBtn.FlatAppearance.BorderColor = Color.FromArgb(127, 29, 45);
+            uninstallBtn.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            uninstallBtn.Click += (s, e) => PromptAndUninstall();
+            rightCard.Controls.Add(uninstallBtn);
+        }
+
+        private int AddSliderRow(Control parent, int y, string label, int min, int max, int val, out TrackBar bar, out Label valLbl)
+        {
+            var lbl = new Label { Text = label, Location = new Point(12, y), AutoSize = true, ForeColor = Color.FromArgb(148, 163, 184), Font = new Font("Segoe UI", 8.2f) };
+            valLbl = new Label { Text = val.ToString(), Location = new Point(250, y), Size = new Size(62, 18), TextAlign = ContentAlignment.MiddleRight, ForeColor = Color.FromArgb(224, 242, 254), Anchor = AnchorStyles.Top | AnchorStyles.Right, Font = new Font("Segoe UI", 8.2f, FontStyle.Bold) };
+            bar = new TrackBar
+            {
+                Minimum = min,
+                Maximum = max,
+                Value = Math.Max(min, Math.Min(max, val)),
+                TickStyle = TickStyle.None,
+                AutoSize = false,
+                Size = new Size(300, 24),
+                Location = new Point(12, y + 18),
+                BackColor = Color.FromArgb(17, 23, 33),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+            };
+            parent.Controls.Add(lbl);
+            parent.Controls.Add(valLbl);
+            parent.Controls.Add(bar);
+            return y + 46;
+        }
+
+        private Button MakeButton(string text, Color bg, Color fg, Point loc, Size size)
+        {
+            var b = new Button
+            {
+                Text = text,
+                BackColor = bg,
+                ForeColor = fg,
+                FlatStyle = FlatStyle.Flat,
+                Location = loc,
+                Size = size,
+                Cursor = Cursors.Hand
+            };
+            b.FlatAppearance.BorderColor = Color.FromArgb(51, 65, 85);
+            b.FlatAppearance.BorderSize = 1;
+            return b;
+        }
+
+        private void BuildTray()
+        {
+            var menu = new ContextMenuStrip();
+            var showItem = new ToolStripMenuItem("Open RixorTill");
+            showItem.Click += (s, e) => ShowAndActivate();
+            menu.Items.Add(showItem);
+
+            var tileNow = new ToolStripMenuItem("Tile Now");
+            tileNow.Click += (s, e) => TileWindowsNow(null);
+            menu.Items.Add(tileNow);
+
+            var modeMenu = new ToolStripMenuItem("Tiling Mode");
+            foreach (var info in TilingEngine.Modes)
+            {
+                var captured = info;
+                var item = new ToolStripMenuItem(captured.Title + "    " + captured.HotkeyLabel);
+                item.Click += (s, e) => SelectMode(captured.Mode, true);
+                modeMenu.DropDownItems.Add(item);
+            }
+            menu.Items.Add(modeMenu);
+            menu.Items.Add(new ToolStripSeparator());
+
+            var uninstallItem = new ToolStripMenuItem("Uninstall RixorTill...");
+            uninstallItem.Click += (s, e) => PromptAndUninstall();
+            menu.Items.Add(uninstallItem);
+
+            var exitItem = new ToolStripMenuItem("Exit");
+            exitItem.Click += (s, e) =>
+            {
+                _forceExit = true;
+                _tray.Visible = false;
+                Close();
+            };
+            menu.Items.Add(exitItem);
+
+            _tray = new NotifyIcon
+            {
+                Icon = Icon,
+                Text = "RixorTill — Multi-Mode Tiling",
+                ContextMenuStrip = menu,
+                Visible = true
+            };
+            _tray.DoubleClick += (s, e) => ShowAndActivate();
+        }
+
+        private void ShowAndActivate()
+        {
+            _startHidden = false;
+            Show();
+            WindowState = FormWindowState.Normal;
+            Activate();
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            if (WindowState == FormWindowState.Minimized)
+            {
+                Hide();
+            }
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (!_forceExit && e.CloseReason == CloseReason.UserClosing)
+            {
+                e.Cancel = true;
+                Hide();
+                _tray.ShowBalloonTip(1500, "RixorTill", "Running in the background. Press Alt+Shift+O or double-click the tray icon to reopen.", ToolTipIcon.Info);
+                return;
+            }
+            UnregisterGlobalHotkeys();
+            ShowAllWorkspaceWindows();
+            ResetAllVisualEffects();
+            if (_effectsTimer != null) _effectsTimer.Stop();
+            if (_ipcTimer != null) _ipcTimer.Stop();
+            if (_glowOverlay != null)
+            {
+                _glowOverlay.HideOverlay();
+                _glowOverlay.Dispose();
+            }
+            _tray.Visible = false;
+            _tray.Dispose();
+            base.OnFormClosing(e);
+        }
+
+        private static bool IsStartupEnabled()
+        {
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, false))
+                {
+                    return key != null && key.GetValue(RunValueName) != null;
+                }
+            }
+            catch { return false; }
+        }
+
+        private static void SetStartupEnabled(bool enable)
+        {
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, true))
+                {
+                    if (key == null) return;
+                    if (enable)
+                    {
+                        string exe = Application.ExecutablePath;
+                        key.SetValue(RunValueName, "\"" + exe + "\" --background");
+                    }
+                    else
+                    {
+                        key.DeleteValue(RunValueName, false);
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private void SyncControlsFromConfig()
+        {
+            var mode = TilingEngine.ParseMode(_config.TilingMode);
+            _ratioBar.Value = Math.Max(20, Math.Min(85, (int)Math.Round(_config.MasterRatio * 100)));
+            _ratioVal.Text = _ratioBar.Value + "%";
+            _innerGapBar.Value = Math.Max(0, Math.Min(32, _config.InnerGap));
+            _innerGapVal.Text = _innerGapBar.Value + " px";
+            _outerGapBar.Value = Math.Max(0, Math.Min(40, _config.OuterGap));
+            _outerGapVal.Text = _outerGapBar.Value + " px";
+            _animateChk.Checked = _config.AnimateWindows;
+            _durationBar.Value = Math.Max(80, Math.Min(700, _config.AnimationDurationMs));
+            _durationVal.Text = _durationBar.Value + " ms";
+            _staggerBar.Value = Math.Max(0, Math.Min(60, _config.AnimationStaggerMs));
+            _staggerVal.Text = _staggerBar.Value + " ms";
+            _borderChk.Checked = _config.FocusedBorderEnabled;
+            _dimChk.Checked = _config.DimUnfocused;
+            _opacityBar.Value = Math.Max(60, Math.Min(100, _config.UnfocusedOpacity));
+            _opacityVal.Text = _opacityBar.Value + "%";
+            _autoTileChk.Checked = _config.AutoTile;
+            _includeSelfChk.Checked = _config.IncludeSelf;
+
+            int idx = _animStyleBox.Items.IndexOf(_config.AnimationStyle);
+            _animStyleBox.SelectedIndex = idx >= 0 ? idx : 0;
+
+            int themeIdx = _themeBox.Items.IndexOf(_config.ThemeColor);
+            _themeBox.SelectedIndex = themeIdx >= 0 ? themeIdx : 0;
+
+            int cornerIdx = _cornerBox.Items.IndexOf(_config.CornerStyle);
+            _cornerBox.SelectedIndex = cornerIdx >= 0 ? cornerIdx : 0;
+
+            _preview.Mode = mode;
+            _preview.MasterRatio = _config.MasterRatio;
+            _preview.InnerGap = _config.InnerGap;
+            _preview.OuterGap = _config.OuterGap;
+            _preview.AnimateEnabled = _config.AnimateWindows;
+            _preview.DurationMs = _config.AnimationDurationMs;
+            _preview.StaggerMs = _config.AnimationStaggerMs;
+            _preview.AnimStyle = ParseAnimStyle(_config.AnimationStyle);
+            _preview.CornerStyle = ParseCornerStyle(_config.CornerStyle);
+            _preview.DimUnfocused = _config.DimUnfocused;
+            _preview.UnfocusedOpacity = _config.UnfocusedOpacity;
+
+            foreach (var c in _modeCards)
+            {
+                c.Selected = c.Info.Mode == mode;
+                c.MasterRatio = _config.MasterRatio;
+                c.Invalidate();
+            }
+
+            ApplyThemeColor();
+            SyncVisualEffects(true);
+        }
+
+        private void ApplyThemeColor()
+        {
+            Color accent = ThemePalette.GetAccent(_config.ThemeColor);
+            if (_titleLbl != null) _titleLbl.ForeColor = accent;
+            if (_tileBtn != null) _tileBtn.BackColor = accent;
+            if (_preview != null)
+            {
+                _preview.AccentColor = accent;
+                _preview.Invalidate();
+            }
+            foreach (var c in _modeCards)
+            {
+                c.AccentColor = accent;
+                c.Invalidate();
+            }
+        }
+
+        private CornerPreference ParseCornerStyle(string name)
+        {
+            CornerPreference parsed;
+            if (Enum.TryParse(name, true, out parsed)) return parsed;
+            return CornerPreference.SmallRounded;
+        }
+
+        private void SyncVisualEffects()
+        {
+            SyncVisualEffects(false);
+        }
+
+        private void SyncVisualEffects(bool force)
+        {
+            if (_glowOverlay == null) return;
+
+            IntPtr fg = Native.GetForegroundWindow();
+            var windows = GetManageableWindows();
+            var activeSet = new HashSet<IntPtr>(windows.Select(w => w.Handle));
+            Color accent = ThemePalette.GetAccent(_config.ThemeColor);
+            CornerPreference corner = ParseCornerStyle(_config.CornerStyle);
+            byte dimAlpha = _config.DimUnfocused
+                ? (byte)Math.Max(153, Math.Min(255, (int)Math.Round(_config.UnfocusedOpacity * 2.55)))
+                : (byte)255;
+
+            bool fgChanged = fg != _lastForeground;
+            _lastForeground = fg;
+
+            // Clean up handles for closed windows.
+            foreach (var stale in _styledWindows.Where(h => !Native.IsWindow(h)).ToList())
+            {
+                _styledWindows.Remove(stale);
+            }
+
+            foreach (var w in windows)
+            {
+                bool isFocused = (w.Handle == fg);
+                if (force || fgChanged || !_styledWindows.Contains(w.Handle))
+                {
+                    if (_config.FocusedBorderEnabled)
+                    {
+                        Native.ApplyBorderColor(w.Handle, isFocused ? (Color?)accent : ThemePalette.InactiveBorder);
+                    }
+                    else
+                    {
+                        Native.ApplyBorderColor(w.Handle, null);
+                    }
+                    Native.ApplyCornerPreference(w.Handle, corner);
+                    Native.ApplyWindowOpacity(w.Handle, isFocused ? (byte)255 : dimAlpha);
+                    _styledWindows.Add(w.Handle);
+                }
+            }
+
+            // Update glowing border overlay around the focused manageable window.
+            if (_config.FocusedBorderEnabled && activeSet.Contains(fg) && !Native.IsIconic(fg) && !Native.IsZoomed(fg))
+            {
+                Rectangle r = Native.GetVisualRect(fg);
+                var screen = Screen.FromHandle(fg).Bounds;
+                bool isTrueFullscreen = r.Width >= screen.Width && r.Height >= screen.Height;
+                if (!isTrueFullscreen && r.Width > 80 && r.Height > 60)
+                {
+                    _glowOverlay.UpdateOverlay(r, accent, corner);
+                }
+                else
+                {
+                    _glowOverlay.HideOverlay();
+                }
+            }
+            else
+            {
+                _glowOverlay.HideOverlay();
+            }
+        }
+
+        private void ResetAllVisualEffects()
+        {
+            if (_glowOverlay != null) _glowOverlay.HideOverlay();
+            var handles = _styledWindows.ToList();
+            foreach (var w in GetManageableWindows())
+            {
+                if (!handles.Contains(w.Handle)) handles.Add(w.Handle);
+            }
+            foreach (var h in handles)
+            {
+                if (Native.IsWindow(h))
+                {
+                    Native.ApplyBorderColor(h, null);
+                    Native.ApplyCornerPreference(h, CornerPreference.Default);
+                    Native.ApplyWindowOpacity(h, 255);
+                }
+            }
+            _styledWindows.Clear();
+        }
+
+        private void SelectMode(TilingMode mode, bool relayoutIfAuto)
+        {
+            _config.TilingMode = TilingEngine.GetModeId(mode);
+            foreach (var c in _modeCards)
+            {
+                c.Selected = c.Info.Mode == mode;
+                c.Invalidate();
+            }
+            _preview.Mode = mode;
+            _preview.TriggerLayout(false);
+            SaveConfig();
+            SetStatus("Mode: " + _config.TilingMode, true);
+
+            if (relayoutIfAuto)
+            {
+                TileWindowsNow(null);
+            }
+        }
+
+        private AnimationStyle ParseAnimStyle(string name)
+        {
+            AnimationStyle parsed;
+            if (Enum.TryParse(name, true, out parsed)) return parsed;
+            return AnimationStyle.EaseOutCubic;
+        }
+
+        private void WatchTimer_Tick(object sender, EventArgs e)
+        {
+            if (!_config.AutoTile) return;
+
+            var current = GetManageableWindows();
+            var currentHandles = new HashSet<IntPtr>(current.Select(w => w.Handle));
+            var newlyOpened = new HashSet<IntPtr>();
+            bool hasZoomedOrDrifted = false;
+            long now = _clock.ElapsedMilliseconds;
+            bool leftMouseDown = (Control.MouseButtons & MouseButtons.Left) != 0;
+
+            foreach (var w in current)
+            {
+                if (!_knownWindows.Contains(w.Handle))
+                {
+                    newlyOpened.Add(w.Handle);
+                    _enforceUntil[w.Handle] = now + 2200;
+                }
+                else if (!leftMouseDown && _animations.Count == 0)
+                {
+                    long until;
+                    if (_enforceUntil.TryGetValue(w.Handle, out until) && now <= until)
+                    {
+                        if (Native.IsZoomed(w.Handle))
+                        {
+                            // Only unmaximize windows that maximize themselves right after launch.
+                            hasZoomedOrDrifted = true;
+                        }
+                        else if (_lastTargets.ContainsKey(w.Handle))
+                        {
+                            Rectangle expected = _lastTargets[w.Handle];
+                            Rectangle actual = Native.GetVisualRect(w.Handle);
+                            if (Math.Abs(actual.X - expected.X) > 24 ||
+                                Math.Abs(actual.Y - expected.Y) > 24 ||
+                                Math.Abs(actual.Width - expected.Width) > 24 ||
+                                Math.Abs(actual.Height - expected.Height) > 24)
+                            {
+                                hasZoomedOrDrifted = true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            foreach (var stale in _enforceUntil.Keys.Where(k => !currentHandles.Contains(k)).ToList())
+            {
+                _enforceUntil.Remove(stale);
+                _lastTargets.Remove(stale);
+            }
+
+            bool countChanged = currentHandles.Count != _knownWindows.Count || newlyOpened.Count > 0;
+            _knownWindows.Clear();
+            foreach (var h in currentHandles) _knownWindows.Add(h);
+
+            if ((countChanged || hasZoomedOrDrifted) && current.Count > 0)
+            {
+                RefreshWindowList();
+                TileWindowsNow(newlyOpened.Count > 0 ? newlyOpened : null, true);
+            }
+        }
+
+        private void AnimTimer_Tick(object sender, EventArgs e)
+        {
+            if (_animations.Count == 0) return;
+
+            long now = _clock.ElapsedMilliseconds;
+            for (int i = _animations.Count - 1; i >= 0; i--)
+            {
+                var anim = _animations[i];
+                if (!Native.IsWindow(anim.Handle))
+                {
+                    _animations.RemoveAt(i);
+                    continue;
+                }
+
+                if (now < anim.StartTick) continue;
+
+                double t = (double)(now - anim.StartTick) / Math.Max(40, anim.DurationMs);
+                if (t >= 1.0)
+                {
+                    Native.SetVisualRect(anim.Handle, anim.TargetRect);
+                    _animations.RemoveAt(i);
+                }
+                else
+                {
+                    double eVal = TilingEngine.Ease(anim.Style, t);
+                    int x = (int)Math.Round(anim.StartRect.X + (anim.TargetRect.X - anim.StartRect.X) * eVal);
+                    int y = (int)Math.Round(anim.StartRect.Y + (anim.TargetRect.Y - anim.StartRect.Y) * eVal);
+                    int w = (int)Math.Round(anim.StartRect.Width + (anim.TargetRect.Width - anim.StartRect.Width) * eVal);
+                    int h = (int)Math.Round(anim.StartRect.Height + (anim.TargetRect.Height - anim.StartRect.Height) * eVal);
+                    Native.SetVisualRect(anim.Handle, new Rectangle(x, y, Math.Max(120, w), Math.Max(80, h)));
+                }
+            }
+        }
+
+        private void TileWindowsNow(HashSet<IntPtr> newlyOpened)
+        {
+            TileWindowsNow(newlyOpened, false);
+        }
+
+        private void TileWindowsNow(HashSet<IntPtr> newlyOpened, bool respectUserFullscreen)
+        {
+            var windows = GetManageableWindows()
+                .Where(w => !_floatingWindows.Contains(w.Handle))
+                .ToList();
+            SyncWindowOrder(windows);
+            windows.Sort((a, b) => _windowOrder.IndexOf(a.Handle).CompareTo(_windowOrder.IndexOf(b.Handle)));
+            RefreshWindowList();
+            long now = _clock.ElapsedMilliseconds;
+
+            if (respectUserFullscreen)
+            {
+                windows = windows.Where(w =>
+                {
+                    long until;
+                    bool inLaunchGrace = (newlyOpened != null && newlyOpened.Contains(w.Handle))
+                        || (_enforceUntil.TryGetValue(w.Handle, out until) && now <= until);
+                    if (inLaunchGrace) return true;
+
+                    if (Native.IsZoomed(w.Handle)) return false;
+                    Rectangle r = Native.GetVisualRect(w.Handle);
+                    var screen = Screen.FromHandle(w.Handle).Bounds;
+                    bool isTrueFullscreen = r.Width >= screen.Width && r.Height >= screen.Height;
+                    return !isTrueFullscreen;
+                }).ToList();
+            }
+
+            if (windows.Count == 0)
+            {
+                SetStatus("No windows to tile", false);
+                return;
+            }
+
+            Rectangle work = Screen.PrimaryScreen.WorkingArea;
+            Rectangle area = new Rectangle(
+                work.X + _config.OuterGap,
+                work.Y + _config.OuterGap,
+                Math.Max(200, work.Width - _config.OuterGap * 2),
+                Math.Max(150, work.Height - _config.OuterGap * 2)
+            );
+
+            var mode = TilingEngine.ParseMode(_config.TilingMode);
+            var targets = TilingEngine.ComputeRects(mode, area, _config.InnerGap, _config.InnerGap, windows.Count, _config.MasterRatio);
+            var style = ParseAnimStyle(_config.AnimationStyle);
+
+            _animations.Clear();
+            _lastTargets.Clear();
+            for (int i = 0; i < windows.Count; i++)
+            {
+                var w = windows[i];
+                Rectangle target = targets[i];
+                _lastTargets[w.Handle] = target;
+
+                if (!_savedRects.ContainsKey(w.Handle))
+                {
+                    _savedRects[w.Handle] = w.OriginalRect;
+                }
+
+                bool isNew = newlyOpened != null && newlyOpened.Contains(w.Handle);
+                if (Native.IsZoomed(w.Handle))
+                {
+                    Rectangle initialHint = (_config.AnimateWindows && isNew)
+                        ? BuildNewWindowStartRect(target, style)
+                        : target;
+                    Native.EnsureUnmaximized(w.Handle, initialHint);
+                }
+
+                if (_config.AnimateWindows)
+                {
+                    Rectangle start = isNew ? BuildNewWindowStartRect(target, style) : Native.GetVisualRect(w.Handle);
+                    if (isNew)
+                    {
+                        Native.SetVisualRect(w.Handle, start);
+                    }
+                    _animations.Add(new ActiveAnimation
+                    {
+                        Handle = w.Handle,
+                        StartRect = start,
+                        TargetRect = target,
+                        StartTick = now + (i * Math.Max(0, _config.AnimationStaggerMs)),
+                        DurationMs = _config.AnimationDurationMs,
+                        Style = style,
+                        IsNewWindow = isNew
+                    });
+                }
+                else
+                {
+                    Native.SetVisualRect(w.Handle, target);
+                }
+            }
+
+            SetStatus(string.Format("Tiled {0} window(s) — {1}", windows.Count, _config.TilingMode), true);
+        }
+
+        private Rectangle BuildNewWindowStartRect(Rectangle target, AnimationStyle style)
+        {
+            switch (style)
+            {
+                case AnimationStyle.SlideUp:
+                    return new Rectangle(target.X, target.Y + 90, target.Width, target.Height);
+                case AnimationStyle.SpringPop:
+                case AnimationStyle.ZoomFromCenter:
+                    int cx = target.X + target.Width / 2;
+                    int cy = target.Y + target.Height / 2;
+                    int sw = Math.Max(140, (int)(target.Width * 0.45));
+                    int sh = Math.Max(90, (int)(target.Height * 0.45));
+                    return new Rectangle(cx - sw / 2, cy - sh / 2, sw, sh);
+                default:
+                    return new Rectangle(target.X + 40, target.Y + 40, Math.Max(160, target.Width - 80), Math.Max(100, target.Height - 80));
+            }
+        }
+
+        private void RestoreWindows()
+        {
+            _animations.Clear();
+            ShowAllWorkspaceWindows();
+            _floatingWindows.Clear();
+            ResetAllVisualEffects();
+            int restored = 0;
+            foreach (var kv in _savedRects.ToList())
+            {
+                if (Native.IsWindow(kv.Key))
+                {
+                    Native.SetVisualRect(kv.Key, kv.Value);
+                    restored++;
+                }
+            }
+            _savedRects.Clear();
+            SetStatus(string.Format("Restored {0} window(s)", restored), true);
+        }
+
+        private void RefreshWindowList()
+        {
+            var windows = GetManageableWindows();
+            _windowList.BeginUpdate();
+            _windowList.Items.Clear();
+            foreach (var w in windows) _windowList.Items.Add(w);
+            _windowList.EndUpdate();
+        }
+
+        private List<WindowItem> GetManageableWindows()
+        {
+            var list = new List<WindowItem>();
+            uint selfPid = (uint)Process.GetCurrentProcess().Id;
+            IntPtr selfHandle = Handle;
+            var screenBounds = Screen.PrimaryScreen.Bounds;
+
+            Native.EnumWindows((hWnd, lParam) =>
+            {
+                if (!Native.IsWindowVisible(hWnd) || Native.IsIconic(hWnd)) return true;
+                if (Native.IsCloaked(hWnd)) return true;
+                if (Native.GetWindow(hWnd, Native.GW_OWNER) != IntPtr.Zero) return true;
+
+                int exStyle = Native.GetWindowLong(hWnd, Native.GWL_EXSTYLE);
+                if ((exStyle & Native.WS_EX_TOOLWINDOW) != 0) return true;
+                if ((exStyle & Native.WS_EX_NOACTIVATE) != 0) return true;
+
+                int style = Native.GetWindowLong(hWnd, Native.GWL_STYLE);
+                if ((style & Native.WS_THICKFRAME) == 0) return true;
+
+                int titleLen = Native.GetWindowTextLength(hWnd);
+                if (titleLen <= 0) return true;
+
+                var clsSb = new StringBuilder(128);
+                Native.GetClassName(hWnd, clsSb, clsSb.Capacity);
+                string cls = clsSb.ToString();
+                if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" || cls == "Windows.UI.Core.CoreWindow")
+                    return true;
+
+                uint pid;
+                Native.GetWindowThreadProcessId(hWnd, out pid);
+                if (pid == selfPid && !_config.IncludeSelf) return true;
+                if (hWnd == selfHandle && !_config.IncludeSelf) return true;
+
+                Rectangle rect = Native.GetVisualRect(hWnd);
+                if (rect.Width < 120 || rect.Height < 80) return true;
+                if (!screenBounds.IntersectsWith(rect)) return true;
+
+                string procName = "app";
+                try { procName = Process.GetProcessById((int)pid).ProcessName; } catch { }
+                if (_config.ExcludedProcesses != null && _config.ExcludedProcesses.Contains(procName, StringComparer.OrdinalIgnoreCase))
+                    return true;
+
+                var titleSb = new StringBuilder(titleLen + 2);
+                Native.GetWindowText(hWnd, titleSb, titleSb.Capacity);
+
+                list.Add(new WindowItem
+                {
+                    Handle = hWnd,
+                    Title = titleSb.ToString(),
+                    ProcessName = procName,
+                    ClassName = cls,
+                    OriginalRect = rect
+                });
+                return true;
+            }, IntPtr.Zero);
+
+            return list;
+        }
+
+        private void PromptAndUninstall()
+        {
+            var choice = MessageBox.Show(
+                "Uninstall RixorTill from your computer?\n\nThis will stop RixorTill, restore window styles, remove startup entry, Desktop/Start Menu shortcuts, and delete the installed folder.",
+                "Uninstall RixorTill",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning
+            );
+            if (choice != DialogResult.Yes) return;
+
+            _forceExit = true;
+            ShowAllWorkspaceWindows();
+            ResetAllVisualEffects();
+            Program.PerformUninstall();
+            _tray.Visible = false;
+            Close();
+        }
+
+        private void SetStatus(string text, bool ok)
+        {
+            _statusLbl.Text = text;
+            _statusLbl.ForeColor = ok ? Color.FromArgb(52, 211, 153) : Color.FromArgb(251, 191, 36);
+        }
+
+        private AppConfig LoadConfig()
+        {
+            try
+            {
+                if (File.Exists(_configPath))
+                {
+                    string raw = File.ReadAllText(_configPath);
+                    var cfg = _json.Deserialize<AppConfig>(raw);
+                    if (cfg != null)
+                    {
+                        if (cfg.ConfigVersion < 2)
+                        {
+                            cfg.AutoTile = true;
+                            cfg.ConfigVersion = 2;
+                        }
+                        if (cfg.ConfigVersion < 3)
+                        {
+                            cfg.FocusedBorderEnabled = true;
+                            if (string.IsNullOrEmpty(cfg.ThemeColor)) cfg.ThemeColor = "Cyan";
+                            if (string.IsNullOrEmpty(cfg.CornerStyle)) cfg.CornerStyle = "SmallRounded";
+                            cfg.DimUnfocused = true;
+                            cfg.UnfocusedOpacity = 90;
+                            cfg.AnimationStaggerMs = 24;
+                            cfg.AnimationDurationMs = 320;
+                            cfg.AnimationStyle = "SmoothSpring";
+                            cfg.ConfigVersion = 3;
+                        }
+                        return cfg;
+                    }
+                }
+            }
+            catch { }
+            return new AppConfig();
+        }
+
+        private void SaveConfig()
+        {
+            try
+            {
+                string dir = Path.GetDirectoryName(_configPath);
+                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                File.WriteAllText(_configPath, _json.Serialize(_config));
+            }
+            catch { }
+        }
+    }
+
+    internal static class Program
+    {
+        public static void PerformUninstall()
+        {
+            string installDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RixorTill");
+            string desktopLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "RixorTill.lnk");
+            string startMenuLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.StartMenu), "Programs", "RixorTill.lnk");
+            string configDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".rixortill");
+
+            int selfPid = Process.GetCurrentProcess().Id;
+            foreach (var proc in Process.GetProcessesByName("RixorTill"))
+            {
+                if (proc.Id == selfPid) continue;
+                try
+                {
+                    proc.Kill();
+                    proc.WaitForExit(2000);
+                }
+                catch { }
+            }
+
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
+                {
+                    if (key != null) key.DeleteValue("RixorTill", false);
+                }
+            }
+            catch { }
+
+            try
+            {
+                Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\RixorTill", false);
+            }
+            catch { }
+
+            try { if (File.Exists(desktopLnk)) File.Delete(desktopLnk); } catch { }
+            try { if (File.Exists(startMenuLnk)) File.Delete(startMenuLnk); } catch { }
+            try { if (Directory.Exists(configDir)) Directory.Delete(configDir, true); } catch { }
+
+            // Delete the installed binary directory after this process exits.
+            try
+            {
+                if (Directory.Exists(installDir))
+                {
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = "cmd.exe",
+                        Arguments = string.Format("/c ping 127.0.0.1 -n 3 > nul & rmdir /s /q \"{0}\"", installDir),
+                        WindowStyle = ProcessWindowStyle.Hidden,
+                        CreateNoWindow = true,
+                        UseShellExecute = false
+                    });
+                }
+            }
+            catch { }
+        }
+
+        [STAThread]
+        private static void Main(string[] args)
+        {
+            if (args != null && args.Any(a => string.Equals(a, "--uninstall", StringComparison.OrdinalIgnoreCase)))
+            {
+                var res = MessageBox.Show(
+                    "Uninstall RixorTill from your computer?",
+                    "Uninstall RixorTill",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning
+                );
+                if (res == DialogResult.Yes)
+                {
+                    PerformUninstall();
+                }
+                return;
+            }
+
+            bool startHidden = args != null && args.Any(a =>
+                string.Equals(a, "--background", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(a, "--tray", StringComparison.OrdinalIgnoreCase));
+
+            bool createdNew;
+            using (var mutex = new Mutex(true, @"Local\RixorTillSingleInstance", out createdNew))
+            using (var showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\RixorTillShowWindow"))
+            {
+                if (!createdNew)
+                {
+                    if (!startHidden)
+                    {
+                        showEvent.Set();
+                    }
+                    return;
+                }
+
+                Native.SetProcessDPIAware();
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                Application.Run(new MainForm(startHidden, showEvent));
+            }
+        }
+    }
+}
